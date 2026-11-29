@@ -247,11 +247,10 @@ function NotificationCard({
     setSending(true);
     onSendingChange(true);
     setError('');
-    let result: NotificationReplyResult;
     try {
       if (attempt.current?.signature !== signature)
         attempt.current = { requestId: newReplyRequestId(), signature };
-      result = await api<NotificationReplyResult>(
+      await api<NotificationReplyResult>(
         `/notifications/${encodeURIComponent(item.id)}/reply`,
         'POST',
         {
@@ -293,7 +292,6 @@ function NotificationCard({
       setOpen(false);
       setSent(true);
       onReplyClose(item.id);
-      navigate('chat', result.message.roomId);
     } else return;
     toast(t(`${currentName}に返信しました`, `Reply sent to ${currentName}`));
     void refresh().catch(() => {

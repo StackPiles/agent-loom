@@ -440,7 +440,7 @@ test('image-only notification replies preserve bytes and retry identity after a 
   await submit();
   assert.deepEqual(replies()[1].body, first, 'retry reuses the exact accepted payload and ID');
   assert.equal(card().querySelector('form'), null);
-  assert.equal(navigations.length, 1);
+  assert.equal(navigations.length, 0);
 });
 
 test('selection, mixed paste and drop preserve image order, and edited attachments get a new reply identity', async () => {
@@ -690,7 +690,7 @@ test('saved sender names survive renaming and deletion without silently changing
   assert.equal(replies().length, 0);
 });
 
-test('a direct reply uses the notification endpoint, keeps mentions as text, and opens the original room', async () => {
+test('a direct reply keeps the inbox open until the original room is explicitly opened', async () => {
   await mount();
   await click(replyButton());
   assert.match(
@@ -709,11 +709,13 @@ test('a direct reply uses the notification endpoint, keeps mentions as text, and
     replies()[0].body.requestId,
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
-  assert.deepEqual(navigations, [{ view: 'chat', roomId: 'room_original' }]);
+  assert.deepEqual(navigations, []);
   assert.equal(mutations.length, 0);
   assert.equal(refreshCount, 1);
   assert.equal(card().querySelector('form'), null);
   assert.match(card().textContent!, /Reply sent/);
+  await click(button('Open conversation', card()));
+  assert.deepEqual(navigations, [{ view: 'chat', roomId: 'room_original' }]);
 });
 
 test('a successful reply stays sent when refreshing the latest snapshot fails', async () => {
@@ -723,7 +725,7 @@ test('a successful reply stays sent when refreshing the latest snapshot fails', 
   await input('Accepted before the refresh fails.');
   await submit();
   assert.equal(replies().length, 1);
-  assert.deepEqual(navigations, [{ view: 'chat', roomId: 'room_original' }]);
+  assert.deepEqual(navigations, []);
   assert.equal(card().querySelector('form'), null);
   assert.equal(card().querySelector('[role="alert"]'), null);
   assert.ok(toasts.some((toast) => /Your reply was sent, but/.test(toast.message)));
@@ -752,7 +754,7 @@ test('failed sends preserve the draft and reuse the same request ID until the re
   await submit();
   assert.notEqual(replies()[2].body.requestId, requestId);
   assert.equal(replies()[2].body.body, 'I revised the plan. Please use this reply.');
-  assert.equal(navigations.length, 1);
+  assert.equal(navigations.length, 0);
 });
 
 test('a pending reply cannot be submitted twice or discarded while its request is in flight', async (t) => {
@@ -779,7 +781,7 @@ test('a pending reply cannot be submitted twice or discarded while its request i
   });
   assert.equal(textarea().value, 'Exactly one reply.');
   await act(async () => release(Response.json(accepted(replies()[0]))));
-  assert.equal(navigations.length, 1);
+  assert.equal(navigations.length, 0);
   assert.equal(replies().length, 1);
 });
 
