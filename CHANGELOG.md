@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1 — 2026-11-29
+
+- Keep the inbox open after sending a notification reply, including image-only replies and successful retries. Show the existing delivery confirmation and open the original room only when the owner chooses **Open conversation**.
+
 ## 0.23.0 — 2026-11-26
 
 - Archive transcript entries already excluded by a saved compaction before loading conversations. Require identical Pi model messages, model and thinking state; preserve system/tool history, custom state and referenced entries, and keep exact original backups through encrypted data transfer. Stream and bound conversion, retain session discovery order, and leave unsupported or non-equivalent histories intact.

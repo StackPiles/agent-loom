@@ -2,6 +2,20 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+async function openRepliedConversation(page, card) {
+  await page.waitForSelector(`${card} .notification-reply-sent`, { visible: true });
+  assert.equal(await page.$('.composer textarea'), null, 'a successful reply stays in the inbox');
+  assert.equal(await page.$(`${card} [data-notification-reply-form]`), null);
+  const open = await page.evaluateHandle((selector) => {
+    return [...document.querySelector(selector).querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'ルームを開く',
+    );
+  }, card);
+  assert.ok(open.asElement(), 'the original room can still be opened explicitly');
+  await open.asElement().click();
+  await open.dispose();
+}
+
 // Extends the disposable real-browser fixture in chat-ui-smoke.mjs. No user
 // data, model connection or external messaging service is involved.
 export async function checkInbox({ instance, page, origin, artifactDir, report, settle }) {
@@ -231,6 +245,7 @@ export async function checkInbox({ instance, page, origin, artifactDir, report, 
   assert.equal(task.notificationReply.body, body);
   assert.equal(result.message.notificationReply.notificationId, notice.id);
   assert.equal(store.get('notifications', notice.id).read, true);
+  await openRepliedConversation(page, primary);
   await page.waitForSelector('.composer textarea', { visible: true });
   await page.waitForSelector(`[data-message-id="${result.message.id}"]`, { visible: true });
   await page.waitForSelector(
@@ -262,7 +277,7 @@ export async function checkInbox({ instance, page, origin, artifactDir, report, 
     'saved, task-derived, system, unknown and removed senders are distinct',
     'long Japanese sender and room labels fit desktop and mobile with an inline reply',
     'the accepted reply preserves its source and reaches exactly the saved sender despite mentions',
-    'successful submission marks the notice read and opens the original room',
+    'successful submission marks the notice read and stays in the inbox until the room is explicitly opened',
   );
   await checkInboxImages({ instance, page, origin, artifactDir, report, settle });
 }
@@ -435,6 +450,7 @@ async function checkInboxImages({ instance, page, origin, artifactDir, report, s
     assert.equal(result.message.attachments[0].source, 'uploaded');
     assert.equal(result.tasks.length, 1);
     assert.deepEqual(result.tasks[0].inputImageIds, [result.message.attachments[0].id]);
+    await openRepliedConversation(page, card);
     const sent = `[data-message-id="${result.message.id}"]`;
     const quote = `${sent} [data-notification-reply-quote="${notice.id}"]`;
     await page.waitForSelector(`${sent} .generated-image img`, { visible: true });
