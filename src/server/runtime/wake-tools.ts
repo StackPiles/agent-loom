@@ -247,6 +247,12 @@ export function addWakeTools(context: ToolContext, add: Register, helpers: Helpe
           botHandle: Type.Optional(text(160)),
           reason: Type.Optional(text(2_000)),
           prompt: Type.Optional(text(16_000)),
+          executionMode: Type.Optional(
+            Type.Union([Type.Literal('serial'), Type.Literal('independent')], {
+              description:
+                'Default serial waits for outstanding work tasks. Choose independent only when this step needs no outstanding result and can safely overlap without conflicting reads, writes or external actions. Same-bot sessions still serialize.',
+            }),
+          ),
           schedule: Type.Optional(schedule),
           checkpoint: Type.Optional({
             ...checkpoint,

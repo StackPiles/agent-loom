@@ -108,7 +108,21 @@ export interface WorkItem {
   deferredItems?: Array<WorkCompletionItem & { reason: string }>;
 }
 
+export interface WakeupOccurrence {
+  id: string;
+  wakeupId: string;
+  workId: string;
+  roomId: string;
+  dueAt: string;
+  recordedAt: string;
+  taskId?: string;
+  missed?: boolean;
+  blockingTaskId?: string;
+  roomIntervalUntil?: string;
+}
+
 export interface Wakeup {
+  executionMode?: 'serial' | 'independent';
   id: string;
   workId: string;
   roomId: string;

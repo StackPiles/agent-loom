@@ -660,3 +660,31 @@ after(async () => {
   if (root) await act(async () => root!.unmount());
   dom.window.close();
 });
+
+test('work card identifies a held reservation and lets the owner change its execution mode', async () => {
+  const data = activeFixture();
+  const wake = data.wakeups![0];
+  const blocker = task();
+  data.tasks = [blocker];
+  data.wakeupOccurrences = [
+    {
+      id: 'occurrence',
+      workId: wake.workId,
+      roomId: wake.roomId,
+      wakeupId: wake.id,
+      dueAt: wake.nextRunAt!,
+      recordedAt: next,
+      blockingTaskId: blocker.id,
+    },
+  ];
+  await mount(() => <AutonomousWorkSection />, data);
+  const card = document.querySelector('[data-work-id="work_research"]')!;
+  assert.match(card.textContent!, /Waiting for a preceding task/);
+  assert.ok(card.textContent!.includes(blocker.id));
+  await click(card.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+  assert.deepEqual(mutations.at(-1), {
+    path: `/wakeups/${wake.id}/execution-mode`,
+    method: 'PATCH',
+    body: { executionMode: 'independent', baseRevision: wake.revision },
+  });
+});

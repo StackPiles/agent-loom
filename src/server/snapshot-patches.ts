@@ -19,6 +19,7 @@ const collections = new Set<SnapshotCollection>([
   'automations',
   'workItems',
   'wakeups',
+  'wakeupOccurrences',
   'mailAccounts',
   'serviceAccounts',
   'notifications',

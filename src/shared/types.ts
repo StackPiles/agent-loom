@@ -2,7 +2,7 @@ import type { MailAccount } from './mail-accounts.js';
 import type { ServiceAccount } from './service-accounts.js';
 import type { AutomationSchedule } from './schedules.js';
 import type { HandoffLimit } from './handoffs.js';
-import type { AutonomousWakeupPolicy, Wakeup, WorkItem } from './work.js';
+import type { AutonomousWakeupPolicy, Wakeup, WakeupOccurrence, WorkItem } from './work.js';
 import type { TaskScheduling, TaskSchedulingInfo } from './scheduling.js';
 import type { TaskInput } from './task-inputs.js';
 import type { TaskStopContext } from './task-interruption.js';
@@ -441,6 +441,7 @@ export interface Snapshot {
   automations: Automation[];
   workItems?: WorkItem[];
   wakeups?: Wakeup[];
+  wakeupOccurrences?: WakeupOccurrence[];
   /** Optional on older snapshots; current servers always return these collections. */
   mailAccounts?: MailAccount[];
   serviceAccounts?: ServiceAccount[];

@@ -238,6 +238,7 @@ export class Controller implements RuntimeHost {
       automations: s.list('automations'),
       workItems: s.list('workItems'),
       wakeups: s.list('wakeups'),
+      wakeupOccurrences: s.list('wakeupOccurrences'),
       mailAccounts: this.mail?.list() ?? [],
       serviceAccounts: listServiceAccounts(s),
       notifications: s.list('notifications'),
