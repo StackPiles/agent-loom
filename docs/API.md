@@ -53,6 +53,9 @@ Snapshots retain archived tasks. The client omits them from the standalone chat 
 
 ## Autonomous work and wake-ups
 
+`PATCH /api/wakeups/:id/execution-mode` accepts `{baseRevision, executionMode}` for a scheduled reservation and returns its updated record. Supported modes are `serial` (default) and `independent`. The bot tool `manage_wakeup` accepts the same optional mode on upsert. Snapshots and patches expose `wakeupOccurrences` with the reservation, reserved instant, first observation, and task ID after admission. Join the task to read start and completion times and queue diagnostics.
+
+
 Added in v0.9.0. `Snapshot.workItems` and `Snapshot.wakeups` contain separate durable collections; clients should treat missing collections on older snapshots as empty. New bot-created calendar reservations use these collections, including direct user requests. The autonomous tools may be used by direct chat, scheduled and delegated tasks, but not learning tasks. They create no per-reservation approval; current action permissions and exact tool approvals still apply when work executes. Existing ordinary `Automation` records retain their owner-managed behavior.
 
 ### Room policy

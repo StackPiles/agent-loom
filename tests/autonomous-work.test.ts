@@ -564,3 +564,32 @@ test('workspace changes preserve pinned work and require restoring its original 
   assert.equal(resume.statusCode, 409);
   assert.match(resume.json().error, /original workspace/);
 });
+
+test('due work is recorded once, identifies its blocker and can be explicitly admitted independently', async (t) => {
+  const f = await fixture(t);
+  const { source, wakeup } = f.schedule(undefined, { botHandle: 'nova' });
+  f.advance(due);
+  f.controller.work.tick();
+  f.controller.work.tick();
+  const runs = () => f.controller.getSnapshot().wakeupOccurrences!;
+  assert.equal(runs().length, 1);
+  assert.equal(runs()[0].blockingTaskId, source.id);
+  assert.equal(runs()[0].dueAt, new Date(due).toISOString());
+  assert.equal(runs()[0].taskId, undefined);
+  const response = await f.app.inject({
+    method: 'PATCH',
+    url: `/api/wakeups/${wakeup.id}/execution-mode`,
+    payload: { baseRevision: wakeup.revision, executionMode: 'independent' },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  f.controller.work.tick();
+  f.controller.work.tick();
+  assert.equal(runs().length, 1);
+  assert.equal(runs()[0].taskId, f.wake(wakeup.id).lastTaskId);
+  assert.equal(runs()[0].blockingTaskId, undefined);
+  assert.equal(f.tasks().length, 2);
+  const runsBeforeRestart = runs();
+  const reopened = await f.restart();
+  reopened.controller.work.tick();
+  assert.deepEqual(reopened.controller.getSnapshot().wakeupOccurrences, runsBeforeRestart);
+});

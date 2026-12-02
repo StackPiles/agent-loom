@@ -9,6 +9,7 @@ import {
   type WorkCheckpoint,
   type WorkItem,
   type Wakeup,
+  type WakeupOccurrence,
   type WakeupListing,
   type WakeupListOptions,
   type WorkCompletionItem,
@@ -79,6 +80,7 @@ export const wakeupInputSchema = z
     botHandle: short.optional(),
     reason: z.string().trim().min(1).max(2000).optional(),
     prompt: z.string().trim().min(1).max(16_000).optional(),
+    executionMode: z.enum(['serial', 'independent']).optional(),
     schedule: scheduleSchema.optional(),
     checkpoint: workCheckpointSchema.optional(),
     baseRevision: z.number().int().min(1).optional(),
@@ -523,11 +525,16 @@ export class WorkService {
       problem('Provide an explicit one-time, daily or weekday schedule with a time zone.');
     const normalized = normalizeSchedule(schedule);
     const nextRunAt =
-      normalized.type === 'once'
-        ? onceScheduleAt(normalized)
-        : nextScheduleAt(normalized, Date.now());
+      existing?.status === 'scheduled' && existing.nextRunAt && !input.schedule
+        ? existing.nextRunAt
+        : normalized.type === 'once'
+          ? onceScheduleAt(normalized)
+          : nextScheduleAt(normalized, Date.now());
     if (!nextRunAt) problem('The schedule has no future occurrence.');
-    if (Date.parse(nextRunAt) < Date.now() + policy.minIntervalMinutes * 60_000)
+    if (
+      (!existing || input.schedule || existing.status !== 'scheduled') &&
+      Date.parse(nextRunAt) < Date.now() + policy.minIntervalMinutes * 60_000
+    )
       problem(
         `The next wake-up must be at least ${policy.minIntervalMinutes} minute(s) in the future.`,
       );
@@ -605,6 +612,7 @@ export class WorkService {
         key,
         reason,
         prompt,
+        executionMode: input.executionMode ?? existing?.executionMode,
         schedule: normalized,
         status: 'scheduled',
         nextRunAt,
@@ -636,6 +644,24 @@ export class WorkService {
       revision: work.revision + 1,
       updatedAt: now(),
     });
+  }
+  setWakeupExecutionMode(
+    wakeupId: string,
+    mode: NonNullable<Wakeup['executionMode']>,
+    revision: number,
+  ) {
+    const wake = required<Wakeup>(this.store, 'wakeups', wakeupId);
+    assertRoomWritable(this.store, wake.roomId);
+    this.checkRevision(wake.revision, revision);
+    if (wake.status !== 'scheduled')
+      problem('Only pending reservations can change execution mode.');
+    const updated = this.store.patch<Wakeup>('wakeups', wake.id, {
+      executionMode: mode,
+      revision: revision + 1,
+      updatedAt: now(),
+    });
+    this.host.changed();
+    return updated;
   }
   cancelWakeup(wakeupId: string, actor: 'owner' | 'bot' = 'owner'): Wakeup {
     const wake = required<Wakeup>(this.store, 'wakeups', wakeupId);
@@ -1448,24 +1474,26 @@ export class WorkService {
         );
       });
     for (const wake of pending) {
-      if (
-        wake.status !== 'scheduled' ||
-        !wake.nextRunAt ||
-        Date.parse(wake.nextRunAt) > stamp ||
-        (wake.retryAfter && Date.parse(wake.retryAfter) > stamp)
-      )
+      if (wake.status !== 'scheduled' || !wake.nextRunAt || Date.parse(wake.nextRunAt) > stamp)
         continue;
-      const work = this.store.get<WorkItem>('workItems', wake.workId);
       const room = this.store.get<Room>('rooms', wake.roomId);
-      if (
-        !work ||
-        work.status !== 'active' ||
-        !room ||
-        room.paused ||
-        room.archived ||
-        room.deletion
-      )
-        continue;
+      if (!room || room.deletion) continue;
+      const occurrenceId = wake.id + '/' + wake.nextRunAt;
+      let occurrence = this.store.get<WakeupOccurrence>('wakeupOccurrences', occurrenceId);
+      if (!occurrence) {
+        occurrence = this.store.put<WakeupOccurrence>('wakeupOccurrences', {
+          id: occurrenceId,
+          wakeupId: wake.id,
+          roomId: wake.roomId,
+          workId: wake.workId,
+          dueAt: wake.nextRunAt,
+          recordedAt: now(),
+        });
+        this.host.changed();
+      }
+      if (wake.retryAfter && Date.parse(wake.retryAfter) > stamp) continue;
+      const work = this.store.get<WorkItem>('workItems', wake.workId);
+      if (!work || work.status !== 'active' || room.paused || room.archived) continue;
       const policy = autonomousWakeupPolicy(room.autonomousWakeups);
       if (policy.mode === 'off') continue;
       try {
@@ -1494,21 +1522,52 @@ export class WorkService {
           problem(
             'The preceding task did not finish. Review and resume that task before continuing.',
           );
-        const busy = tasks.some((task) => task.workId === work.id && ACTIVE.has(task.status));
+        const blocker = tasks.find(
+          (task) =>
+            task.workId === work.id &&
+            ACTIVE.has(task.status) &&
+            (wake.executionMode !== 'independent' || task.wakeupId === wake.id),
+        );
         const previous = lastRoomRun.get(room.id) ?? 0;
-        if (busy || stamp < previous + policy.minIntervalMinutes * 60_000) continue;
+        const until = previous + policy.minIntervalMinutes * 60_000;
+        if (blocker || stamp < until) {
+          const roomIntervalUntil = stamp < until ? new Date(until).toISOString() : undefined;
+          if (
+            occurrence.blockingTaskId !== blocker?.id ||
+            occurrence.roomIntervalUntil !== roomIntervalUntil
+          ) {
+            this.store.patch<WakeupOccurrence>('wakeupOccurrences', occurrenceId, {
+              blockingTaskId: blocker?.id,
+              roomIntervalUntil,
+            });
+            this.host.changed();
+          }
+          continue;
+        }
         if (
           wake.schedule.missedRunPolicy === 'skip' &&
           stamp - Date.parse(wake.nextRunAt) >= 60_000
         ) {
           const nextRunAt =
             wake.schedule.type === 'once' ? undefined : nextScheduleAt(wake.schedule, stamp);
-          this.store.patch<Wakeup>('wakeups', wake.id, {
-            status: wake.schedule.type === 'once' ? 'missed' : 'scheduled',
-            nextRunAt,
-            lastError: 'The reserved time was missed and the selected policy skipped it.',
-            updatedAt: now(),
-          });
+          this.store.db.exec('BEGIN IMMEDIATE');
+          try {
+            this.store.patch<WakeupOccurrence>('wakeupOccurrences', occurrenceId, {
+              missed: true,
+              blockingTaskId: undefined,
+              roomIntervalUntil: undefined,
+            });
+            this.store.patch<Wakeup>('wakeups', wake.id, {
+              status: wake.schedule.type === 'once' ? 'missed' : 'scheduled',
+              nextRunAt,
+              lastError: 'The reserved time was missed and the selected policy skipped it.',
+              updatedAt: now(),
+            });
+            this.store.db.exec('COMMIT');
+          } catch (error) {
+            this.store.db.exec('ROLLBACK');
+            throw error;
+          }
           this.host.changed();
           continue;
         }
@@ -1533,6 +1592,11 @@ export class WorkService {
             workId: work.id,
             workRunId: runId,
             wakeupId: wake.id,
+          });
+          this.store.patch<WakeupOccurrence>('wakeupOccurrences', occurrenceId, {
+            taskId: task.id,
+            blockingTaskId: undefined,
+            roomIntervalUntil: undefined,
           });
           this.store.patch<Wakeup>('wakeups', wake.id, {
             status: wake.schedule.type === 'once' ? 'dispatched' : 'scheduled',

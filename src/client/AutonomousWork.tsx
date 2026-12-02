@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   CalendarClock,
@@ -11,10 +11,17 @@ import {
   X,
 } from 'lucide-react';
 import type { Room } from '../shared/types';
-import type { Wakeup, WorkCheckpoint, WorkCompletionInput, WorkItem } from '../shared/work';
+import type {
+  Wakeup,
+  WakeupOccurrence,
+  WorkCheckpoint,
+  WorkCompletionInput,
+  WorkItem,
+} from '../shared/work';
 import { formatScheduleInstant, scheduleDescription } from '../shared/schedules';
-import { activeStatuses, dateLabel, useApp } from './context';
+import { activeStatuses, dateLabel, statusLabel, useApp } from './context';
 import { Button, Field, IconButton, Modal } from './components';
+import { taskQueueDetail, taskSchedulingInfo } from './TaskScheduling';
 import { RoomDialog } from './RoomDialog';
 import { needsWorkAttention, WorkSummary } from './WorkSummary';
 import { WorkCompletionReview } from './WorkCompletionReview';
@@ -45,6 +52,100 @@ function wakeSchedule(wakeup: Wakeup, locale: 'ja' | 'en') {
   } catch {
     return '';
   }
+}
+
+function WakeupRun({
+  occurrence,
+  wake,
+  work,
+}: {
+  occurrence: Pick<
+    WakeupOccurrence,
+    'taskId' | 'blockingTaskId' | 'roomIntervalUntil' | 'missed'
+  > & { dueAt?: string };
+  wake: Wakeup;
+  work: WorkItem;
+}) {
+  const { data, t, locale } = useApp();
+  const task = data.tasks.find((item) => item.id === occurrence.taskId);
+  const pending =
+    !task &&
+    !occurrence.taskId &&
+    !occurrence.missed &&
+    wake.status === 'scheduled' &&
+    wake.nextRunAt === occurrence.dueAt;
+  const waiting = pending || task?.status === 'queued';
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!waiting) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(interval);
+  }, [waiting]);
+  const room = data.rooms.find((item) => item.id === work.roomId);
+  const roomHeld =
+    room?.paused || room?.archived || (room?.autonomousWakeups?.mode ?? 'off') === 'off';
+  const blockerId = task
+    ? taskSchedulingInfo(task, data)?.blockingTaskId
+    : pending && !roomHeld && work.status === 'active'
+      ? occurrence.blockingTaskId
+      : undefined;
+  const blocker = data.tasks.find(
+    (item) => item.id === blockerId && activeStatuses.includes(item.status),
+  );
+  const minutes =
+    occurrence.dueAt && Math.max(0, Math.floor((now - Date.parse(occurrence.dueAt)) / 60000));
+  let detail;
+  if (task) detail = taskQueueDetail(task, data, locale);
+  else if (pending) {
+    if (roomHeld) detail = t('ルームの自律予約が停止中', 'Room wake-ups are paused');
+    else if (work.status !== 'active') detail = t('仕事の再開待ち', 'Waiting for work to resume');
+    else if (wake.lastError) detail = wake.lastError;
+    else if (blocker)
+      detail = t('同じ仕事の先行タスク待ち', 'Waiting for a preceding task in this work');
+    else if (occurrence.roomIntervalUntil)
+      detail = t('ルームの最短実行間隔待ち', 'Waiting for the room’s minimum interval');
+  }
+  return (
+    <li>
+      {wake.key} ·{' '}
+      {occurrence.dueAt
+        ? formatScheduleInstant(occurrence.dueAt, wake.schedule.timeZone, locale)
+        : t('更新前に予約から作成', 'Dispatched before update')}{' '}
+      ·{' '}
+      {task
+        ? statusLabel(task.status, locale)
+        : pending
+          ? t('タスク作成待ち', 'Waiting for dispatch')
+          : occurrence.missed
+            ? t('スキップ', 'Skipped')
+            : t('終了', 'Closed')}
+      {waiting && typeof minutes === 'number' && (
+        <> · {t(`予定から${minutes}分`, `${minutes} min since due`)}</>
+      )}
+      {detail && <p>{detail}</p>}
+      {blocker && (
+        <small>
+          {data.bots.find((bot) => bot.id === blocker.botId)?.name} · {blocker.id} ·{' '}
+          {t('最終更新', 'Last update')} {dateLabel(blocker.updatedAt, locale, true)}
+        </small>
+      )}
+      {task && (
+        <small>
+          {task.id} · {t('作成', 'Created')} {dateLabel(task.createdAt, locale, true)}{' '}
+          {task.startedAt && (
+            <>
+              {t('開始', 'Started')} {dateLabel(task.startedAt, locale, true)}{' '}
+            </>
+          )}{' '}
+          {task.completedAt && (
+            <>
+              {t('終了', 'Finished')} {dateLabel(task.completedAt, locale, true)}
+            </>
+          )}
+        </small>
+      )}
+    </li>
+  );
 }
 
 export function AutonomousWorkSection({
@@ -192,6 +293,11 @@ export function WorkCard({
   const active = data.tasks.filter(
     (task) => task.workId === work.id && activeStatuses.includes(task.status),
   );
+  const occurrences = (data.wakeupOccurrences || [])
+    .filter((item) => item.workId === work.id)
+    .sort((a, b) => b.dueAt.localeCompare(a.dueAt));
+  const recordedTasks = new Set(occurrences.map((item) => item.taskId));
+  const olderTasks = active.filter((task) => task.wakeupId && !recordedTasks.has(task.id));
   const label =
     workCompletionLabel(work, locale) ||
     {
@@ -592,6 +698,40 @@ export function WorkCard({
                     </span>
                   </p>
                   <p>{wakeup.reason}</p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={disabled}
+                      checked={wakeup.executionMode === 'independent'}
+                      onChange={async (e) => {
+                        const mode = e.currentTarget.checked ? 'independent' : 'serial';
+                        if (lock.current) return;
+                        lock.current = true;
+                        setBusy(wakeup.id);
+                        setError('');
+                        try {
+                          await mutate(
+                            `/wakeups/${encodeURIComponent(wakeup.id)}/execution-mode`,
+                            'PATCH',
+                            { executionMode: mode, baseRevision: wakeup.revision },
+                          );
+                        } catch (cause) {
+                          setError(
+                            cause instanceof Error
+                              ? cause.message
+                              : t('更新できませんでした', 'Update failed'),
+                          );
+                        } finally {
+                          lock.current = false;
+                          setBusy(undefined);
+                        }
+                      }}
+                    />
+                    {t(
+                      '同じ仕事の他タスクと独立して実行できる',
+                      'Can run independently of other tasks in this work',
+                    )}
+                  </label>
                   <small>{wakeSchedule(wakeup, locale)}</small>
                   <details className="autonomous-work-detail">
                     <summary>{t('起床時の指示', 'Wake-up instructions')}</summary>
@@ -613,6 +753,30 @@ export function WorkCard({
             );
           })}
         </div>
+      )}
+      {(occurrences.length > 0 || olderTasks.length > 0) && (
+        <details className="autonomous-work-detail" open>
+          <summary>{t('予約の実行履歴', 'Wake-up runs')}</summary>
+          <ul>
+            {olderTasks.map((task) => {
+              const wake = data.wakeups?.find((item) => item.id === task.wakeupId);
+              return (
+                wake && (
+                  <WakeupRun
+                    key={task.id}
+                    occurrence={{ taskId: task.id }}
+                    wake={wake}
+                    work={work}
+                  />
+                )
+              );
+            })}
+            {occurrences.map((item) => {
+              const wake = data.wakeups?.find((w) => w.id === item.wakeupId);
+              return wake && <WakeupRun key={item.id} occurrence={item} wake={wake} work={work} />;
+            })}
+          </ul>
+        </details>
       )}
       {error && (
         <p className="form-error" role="alert">

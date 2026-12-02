@@ -516,6 +516,20 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
       .parse(req.body ?? {});
     return controller.work.resume(req.params.id, input.checkpoint);
   });
+  app.patch<{ Params: { id: string } }>('/api/wakeups/:id/execution-mode', async (req) => {
+    const input = z
+      .object({
+        executionMode: z.enum(['serial', 'independent']),
+        baseRevision: z.number().int().positive(),
+      })
+      .strict()
+      .parse(req.body);
+    return controller.work.setWakeupExecutionMode(
+      req.params.id,
+      input.executionMode,
+      input.baseRevision,
+    );
+  });
   app.post<{ Params: { id: string } }>('/api/wakeups/:id/cancel', async (req) =>
     controller.work.cancelWakeup(req.params.id),
   );

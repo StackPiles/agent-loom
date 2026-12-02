@@ -29,6 +29,7 @@ const scopedKinds = new Set([
   'automations',
   'workItems',
   'wakeups',
+  'wakeupOccurrences',
   'memories',
   'skills',
   'serviceAccounts',
