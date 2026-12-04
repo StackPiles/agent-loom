@@ -92,11 +92,11 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
       await element.dispose();
     }
   };
-  const open = async (width, height, expectUpdate = true) => {
+  const open = async (width, height) => {
     await page.setViewport({ width, height, deviceScaleFactor: 1 });
     await page.goto(origin, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.composer textarea', { visible: true });
-    if (expectUpdate) await page.waitForSelector(notice, { visible: true });
+    await page.waitForSelector(notice, { visible: true });
   };
   const openUpdates = async () => {
     await page.focus(notice);
@@ -162,13 +162,12 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
   await page.setRequestInterception(true);
   page.on('request', intercept);
   try {
-    await open(1416, 900, false);
-    await page.click('#loom-navigation button[aria-label="設定"]');
-    await page.waitForSelector('.app-update-settings');
-    // Settings remains the manual entry point when there is no top-bar notice.
+    await open(1416, 900);
+    await openUpdates();
+    // The permanent top-bar action also supports manual checks while current.
     // Wait for the initial shared request to settle before changing the fixture.
     await page.waitForFunction(() => {
-      const section = document.querySelector('.app-update-settings');
+      const section = document.querySelector('[data-app-update-dialog] .app-update-settings');
       return (
         section
           ?.querySelector('.app-update-summary')
@@ -176,7 +175,11 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
         section.querySelector('.app-update-actions button')?.disabled === false
       );
     });
-    assert.equal(await page.$(notice), null, 'no update means no top-bar action');
+    assert.equal(
+      await page.$eval(notice, (element) => element.dataset.updateState),
+      'idle',
+      'the top-bar action stays visible without an availability indicator',
+    );
     info = {
       ...info,
       available: true,
@@ -186,7 +189,7 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
       (response) =>
         response.url() === `${origin}/api/updates/check` && response.request().method() === 'POST',
     );
-    await click('.app-update-settings', '更新を確認');
+    await click(panel, '更新を確認');
     const checked = await manualCheck;
     assert.equal(checked.status(), 200);
     assert.equal(
@@ -195,6 +198,7 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
       'manual checking explicitly refreshes discovery',
     );
     await page.waitForSelector(`${notice}[data-update-state="available"]`, { visible: true });
+    await closeUpdates();
     await open(1416, 900);
     const draft = '更新画面を閉じても残す、送信前の下書きです。';
     await page.focus('.composer textarea');
@@ -298,7 +302,7 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
     assert.deepEqual(instance.store.settings(), savedSettings);
     await closeUpdates();
     report.appUpdates.checks.push(
-      'the top bar stays clear when current; settings can discover an update and its notice opens in place on chat and settings',
+      'the top-bar update action stays visible when current, can discover updates, and opens in place on chat and settings',
       'update dialogs preserve drafts and native-modal focus isolation',
       'desktop and 390px mobile update panels, state indicators and controls stay within horizontal bounds',
       'an unsaved settings owner blocks the separate global panel and both panels use unique IDs',
@@ -330,7 +334,7 @@ export async function checkAppUpdates({ instance, page, origin, artifactDir, rep
         .catch(() => undefined);
       await page.goto(origin, { waitUntil: 'domcontentloaded' }).catch(() => {});
       await reset;
-      await page.waitForSelector(notice, { hidden: true }).catch(() => {});
+      await page.waitForSelector(`${notice}[data-update-state="idle"]`, { visible: true }).catch(() => {});
     }
     page.off('request', intercept);
     await page.setRequestInterception(false).catch(() => {});

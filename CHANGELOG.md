@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.23.3 — 2026-12-05
+
+- Save advanced inference settings, including context and output limits, temperature, reasoning and timeouts, when all unfinished room tasks are fully paused. Resumed requests use the saved configuration without replaying completed tools.
+- Keep App updates accessible in the top bar on every screen, even when no update is available. Highlight available updates and progress while keeping the idle action understated.
+- Correct the paused-settings regression fixture so it starts with a configured conversation model.
+
 ## 0.23.2 — 2026-12-04
 
 - Save a new conversation model URL, ID or API key once all unfinished work has paused. Resumed tasks use the saved connection on their next model request and keep their completed tool results.

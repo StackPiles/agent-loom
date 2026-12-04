@@ -636,6 +636,13 @@ test('pause intent, displayed wait states, unknown runtime state and other live 
 
 test('advanced model settings can change for queued and suspended tasks without resuming them', async (t) => {
   const f = await fixture(t);
+  const configured = await f.save({
+    model: {
+      baseUrl: 'http://text.example.test:4000/v1',
+      modelId: 'paused-tuning-fixture',
+    },
+  });
+  assert.equal(configured.statusCode, 200, configured.body);
   f.controller.pauseRoom('room_lounge');
   const task = f.controller.enqueueTask({
     roomId: 'room_lounge',

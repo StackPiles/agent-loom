@@ -17,6 +17,15 @@
 .app-update-notice:hover {
   background: #e5eddc;
 }
+.app-update-notice[data-update-state='idle'] {
+  border-color: var(--border);
+  color: var(--muted);
+  background: transparent;
+}
+.app-update-notice[data-update-state='idle']:hover {
+  color: var(--sage-dark);
+  background: var(--sage-soft);
+}
 .app-update-notice > small {
   padding-left: 5px;
   border-left: 1px solid #cbd9be;
@@ -171,7 +180,7 @@
   .app-update-notice > small {
     display: none;
   }
-  .app-update-notice::after {
+  .app-update-notice:not([data-update-state='idle'])::after {
     content: '';
     position: absolute;
     top: 2px;

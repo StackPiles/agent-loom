@@ -6,7 +6,7 @@
 
 Agent Loom brings persistent group conversations, a visible work queue, specific approval requests, proactive triggers, and reviewable learning into one self-hosted application. Connect your own OpenAI-compatible inference server and choose how many model requests it can receive at once.
 
-The browser UI and application server run on your machine. Your inference server runs wherever you choose. No model weights or hosted model subscription are included. This is an independent, early **0.23.2** release built with TypeScript, React, Node.js, SQLite, and the Pi agent SDK.
+The browser UI and application server run on your machine. Your inference server runs wherever you choose. No model weights or hosted model subscription are included. This is an independent, early **0.23.3** release built with TypeScript, React, Node.js, SQLite, and the Pi agent SDK.
 
 ## What you can do
 
@@ -117,7 +117,7 @@ Profiles are not all kept running. A configurable pool (default 3, range 1–16)
 
 ## App updates
 
-When an update is available, open **App updates** in the top bar from any screen without leaving your current view. The action stays hidden when there is no update; **Settings → App updates** always offers a manual check. An installation in progress or an update waiting for page reload keeps its progress action visible. Loom normally checks the official `main` branch every six hours while visible, retries failed checks or pending CI after fifteen minutes, and offers a manual check at any time. Hidden tabs skip routine checks; a running update still follows progress and reconnection. Installation requires successful CI for the exact commit and starts only when you select **Update and restart**. Unsaved settings must be saved or discarded first, including when the update dialog is opened over Settings.
+Open **App updates** in the top bar from any screen without leaving your current view. The action is always available, including when there is no update or a check fails; **Settings → App updates** offers the same controls. Available updates, installation progress and completion awaiting reload are highlighted. Loom normally checks the official `main` branch every six hours while visible, retries failed checks or pending CI after fifteen minutes, and offers a manual check at any time. Hidden tabs skip routine checks; a running update still follows progress and reconnection. Installation requires successful CI for the exact commit and starts only when you select **Update and restart**. Unsaved settings must be saved or discarded first, including when the update dialog is opened over Settings.
 
 Web installation supports clean official Git clones on `main` launched with **`npm start`** on Windows, macOS and Linux. Version 0.5 and older first need one manual update to install the launcher. Docker, development mode, direct Node startup and linked Git worktrees show the applicable manual steps. Active work blocks installation; failed preparation, installation, build or pre-activation startup restores the previous generation when recovery is possible. Read [update requirements and recovery](docs/UPDATES.md).
 

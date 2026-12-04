@@ -349,17 +349,31 @@ test('available updates can be opened in place from every view', async () => {
   assert.equal(installRequests().length, 0);
 });
 
-test('unknown and error-only states keep the top bar clear and manual checking available in settings', async () => {
+test('unknown and error-only states keep the global update action accessible without an availability badge', async () => {
   const unknown = fixture();
   unknown.available = false;
   delete unknown.latest;
   await mount({ info: unknown });
-  assert.equal(document.querySelector('.app-update-notice'), null);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
   assert.equal(button('Check for updates').disabled, false);
   assert.match(document.body.textContent!, /Updates have not been checked yet/);
+  const trigger = button('App updates');
+  await click(trigger);
+  const dialog = document.querySelector('dialog[open]')!;
+  assert.ok(dialog.querySelector('[data-app-update-dialog]'));
+  assert.equal(button('Check for updates', dialog).disabled, false);
+  assert.deepEqual(navigation, []);
+  await click(button('Close', dialog));
+  assert.equal(document.querySelector('dialog'), null);
   const errorOnly = { ...unknown, checkError: 'Synthetic discovery error.' };
   await mount({ info: errorOnly });
-  assert.equal(document.querySelector('.app-update-notice'), null);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
   assert.match(document.body.textContent!, /Updates could not be checked/);
   assert.equal(button('Check for updates').disabled, false);
   await mount({
@@ -367,7 +381,10 @@ test('unknown and error-only states keep the top bar clear and manual checking a
       throw new TypeError('Synthetic offline status');
     },
   });
-  assert.equal(document.querySelector('.app-update-notice'), null);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
   assert.equal(button('Check for updates').disabled, false);
   assert.equal(installRequests().length, 0);
 });
@@ -382,8 +399,12 @@ test('an open update dialog stays open when a refresh reports no update', async 
     latest: { ...info.latest!, version: info.current.version, commit: previousSha },
   };
   await click(button('Check for updates', dialog));
-  assert.equal(document.querySelector('.app-update-notice'), null);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
   assert.equal(document.querySelector('dialog[open]'), dialog);
+  assert.ok(button('App updates'));
   assert.match(dialog.textContent!, /You are on the current upstream version/);
   assert.equal(button('Check for updates', dialog).disabled, false);
   assert.equal(document.querySelector<HTMLInputElement>('input')!.value, 'Keep this draft');
@@ -523,7 +544,10 @@ for (const language of ['ja', 'en'] as const)
         );
         await click(install);
       }
-      assert.equal(document.querySelector('.app-update-notice'), null);
+      assert.equal(
+        document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+        'idle',
+      );
       assert.deepEqual(navigation, []);
       assert.ok(button(language === 'ja' ? '更新を確認' : 'Check for updates'));
       assert.equal(installRequests().length, 0);
@@ -539,8 +563,21 @@ test('matching source and running versions retain the normal up-to-date state', 
   await mount({ info: current });
   assert.match(document.body.textContent!, /You are on the current upstream version/);
   assert.doesNotMatch(document.body.textContent!, /running version does not|corrective update/);
-  assert.equal(document.querySelector('.app-update-notice'), null);
-  assert.equal(button('Check for updates').disabled, false);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
+  for (const next of ['chat', 'team', 'accounts', 'automations', 'learning', 'inbox', 'settings'] as const) {
+    view = next;
+    await act(async () => root!.render(tree()));
+    await click(button('App updates'));
+    const dialog = document.querySelector('dialog[open]')!;
+    assert.ok(dialog.querySelector('[data-app-update-dialog]'));
+    assert.equal(button('Check for updates', dialog).disabled, false);
+    assert.equal(view, next);
+    assert.deepEqual(navigation, []);
+    await click(button('Close', dialog));
+  }
   assert.equal(installRequests().length, 0);
 });
 
@@ -550,7 +587,10 @@ test('a corrective release with a different revision remains installable after a
   mismatch.latest = { ...mismatch.latest!, version: '0.8.4', commit: previousSha };
   mismatch.available = false;
   await mount({ info: mismatch });
-  assert.equal(document.querySelector('.app-update-notice'), null);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
   info = {
     ...info,
     available: true,
@@ -776,7 +816,10 @@ test('a historical successful job does not request a reload after a newer manual
   manuallyUpdated.job = job(savedRequestId, 'succeeded');
   await mount({ info: manuallyUpdated });
   assert.match(document.querySelector('.app-update-versions')!.textContent!, /v0\.8\.0/);
-  assert.equal(document.querySelector('.app-update-notice'), null);
+  assert.equal(
+    document.querySelector('.app-update-notice')?.getAttribute('data-update-state'),
+    'idle',
+  );
   assert.equal(
     [...document.querySelectorAll('button')].some(
       (element) => element.textContent?.trim() === 'Reload page',
