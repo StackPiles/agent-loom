@@ -26,7 +26,10 @@ import {
   IMAGE_STEP_PARAMETERS,
   IMAGE_TIMEOUT_LIMITS,
   MODEL_TIMEOUT_LIMITS,
+  modelConnectionChanged,
   modelImageInputEnabled,
+  modelTuningChanged,
+  normalizeModelBaseUrl,
   REASONING_EFFORTS,
 } from '../shared/model-settings.js';
 
@@ -177,15 +180,6 @@ function urlOrigin(value: string): string | null {
     return null;
   }
 }
-function normalizedBaseUrl(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) return '';
-  try {
-    return new URL(trimmed).href.replace(/\/+$/, '');
-  } catch {
-    return trimmed.replace(/\/+$/, '');
-  } // Allows comparing a malformed bootstrap value before its correction.
-}
 const tokenDigest = (token: string) => createHash('sha256').update(token).digest();
 export function registerIntegrationRoutes(
   app: FastifyInstance,
@@ -214,8 +208,8 @@ export function registerIntegrationRoutes(
     if (uploadError) problem(uploadError);
     const imageLimitError = imageLimitSettingsError(nextImages);
     if (imageLimitError) problem(imageLimitError);
-    settings.model.baseUrl = normalizedBaseUrl(settings.model.baseUrl);
-    nextImages.baseUrl = normalizedBaseUrl(nextImages.baseUrl);
+    settings.model.baseUrl = normalizeModelBaseUrl(settings.model.baseUrl);
+    nextImages.baseUrl = normalizeModelBaseUrl(nextImages.baseUrl);
     validUrl(settings.model.baseUrl, true);
     validUrl(nextImages.baseUrl, !nextImages.enabled);
     if (nextImages.enabled && !nextImages.modelId)
@@ -232,11 +226,10 @@ export function registerIntegrationRoutes(
     const savedImageKey = store.secret('image.apiKey');
     const imageOriginChanged = urlOrigin(nextImages.baseUrl) !== urlOrigin(currentImages.baseUrl);
     const nextImageKey = imageKey ?? (imageOriginChanged ? '' : savedImageKey);
-    // Bot image permission is live. Image input and image-model settings can
-    // change once every task has reached a paused action boundary. Text-model
-    // connections and execution settings remain pinned until tasks finish.
+    // Bot image permission is live. Model connections and image configuration
+    // can change once every task has reached a paused action boundary.
     const imagesChanged =
-      nextImages.baseUrl !== normalizedBaseUrl(currentImages.baseUrl) ||
+      nextImages.baseUrl !== normalizeModelBaseUrl(currentImages.baseUrl) ||
       (
         [
           'enabled',
@@ -253,32 +246,22 @@ export function registerIntegrationRoutes(
       ).some((key) => nextImages[key] !== currentImages[key]) ||
       nextImageKey !== savedImageKey;
     const imageInputChanged = modelImageInputEnabled(settings) !== modelImageInputEnabled(current);
-    const pinnedModelChanged =
-      settings.model.baseUrl !== normalizedBaseUrl(current.model.baseUrl) ||
-      (['modelId', 'contextWindow', 'maxOutputTokens', 'temperature'] as const).some(
-        (key) => settings.model[key] !== current.model[key],
-      ) ||
-      (['responseTimeoutSeconds', 'idleTimeoutSeconds'] as const).some(
-        (key) =>
-          (settings.model[key] ?? DEFAULT_MODEL_TIMEOUTS[key]) !==
-          (current.model[key] ?? DEFAULT_MODEL_TIMEOUTS[key]),
-      ) ||
-      (settings.model.reasoningMode ?? 'server') !== (current.model.reasoningMode ?? 'server') ||
-      (settings.model.reasoningEffort ?? 'medium') !==
-        (current.model.reasoningEffort ?? 'medium') ||
-      nextModelKey !== savedModelKey;
-    const modelChanged = pinnedModelChanged || imageInputChanged;
+    const connectionChanged =
+      modelConnectionChanged(current.model, settings.model) || nextModelKey !== savedModelKey;
+    const tuningChanged = modelTuningChanged(current.model, settings.model);
+    const modelChanged = connectionChanged || tuningChanged || imageInputChanged;
     const workspaceChanged = settings.workspacePath !== resolve(current.workspacePath);
     const currentBrowser = { ...DEFAULT_BROWSER_SETTINGS, ...current.browser };
     const nextBrowser = settings.browser!;
     const browserModeChanged = nextBrowser.mode !== currentBrowser.mode;
+    const tasks = activeTasks();
     if (
       browserModeChanged &&
       ['connecting', 'connected'].includes(controller.browser?.status().state || '')
     )
       problem('Disconnect Chrome before changing the connection mode.', 409);
     if (
-      activeTasks().length &&
+      tasks.length &&
       (browserModeChanged ||
         nextBrowser.includeScreenshotsInModel !== currentBrowser.includeScreenshotsInModel)
     )
@@ -297,35 +280,44 @@ export function registerIntegrationRoutes(
         409,
       );
     if (
-      activeTasks().length &&
-      (pinnedModelChanged ||
+      tasks.length &&
+      (tuningChanged ||
         (workspaceChanged &&
-          activeTasks().some((task) => !store.get<Room>('rooms', task.roomId)?.workspacePath)) ||
+          tasks.some((task) => !store.get<Room>('rooms', task.roomId)?.workspacePath)) ||
         settings.demoMode !== current.demoMode)
     ) {
       problem(
-        'Stop active tasks before changing text-model connections, the workspace, or demo mode.',
+        'Finish or stop active tasks before changing advanced text-model settings, the workspace, or demo mode.',
         409,
       );
     }
     if (
-      (imageInputChanged || imagesChanged) &&
-      activeTasks().some(
+      (connectionChanged || imageInputChanged || imagesChanged) &&
+      tasks.some(
         (task) =>
           store.get<Room>('rooms', task.roomId)?.paused !== true ||
           (task.status !== 'queued' && controller.runtime?.isTaskSuspended?.(task.id) !== true),
       )
     )
       problem(
-        'Pause all rooms and wait for their current actions to finish, or stop active tasks, before changing image input or image-model settings.',
+        'Pause all rooms and wait for their current actions to finish before changing model connections or image settings.',
         409,
       );
     mkdirSync(settings.workspacePath, { recursive: true, mode: 0o700 });
-    if (workspaceChanged) controller.pinLegacyWorkspaces();
-    if (modelKey !== undefined || originChanged) store.setSecret('model.apiKey', nextModelKey);
-    if (imageKey !== undefined || imageOriginChanged) store.setSecret('image.apiKey', nextImageKey);
-    if (searchKey !== undefined) store.setSecret('search.apiKey', searchKey);
-    store.put('settings', { ...settings, id: 'main' });
+    // A resumed request must see a connection and its credential from one save.
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (workspaceChanged) controller.pinLegacyWorkspaces();
+      if (modelKey !== undefined || originChanged) store.setSecret('model.apiKey', nextModelKey);
+      if (imageKey !== undefined || imageOriginChanged)
+        store.setSecret('image.apiKey', nextImageKey);
+      if (searchKey !== undefined) store.setSecret('search.apiKey', searchKey);
+      store.put('settings', { ...settings, id: 'main' });
+      store.db.exec('COMMIT');
+    } catch (error) {
+      store.db.exec('ROLLBACK');
+      throw error;
+    }
     if (
       (!nextBrowser.enabled || nextBrowser.permission === 'deny') &&
       (currentBrowser.enabled || controller.browser?.status().state === 'connecting')

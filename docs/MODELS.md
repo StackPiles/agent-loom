@@ -16,6 +16,8 @@ An app instance owns one data directory containing its rooms, bots and settings.
 
 In the conversation settings, enter the base URL and optional API key, then choose **Load model list**. Image settings have a separate **Load image model list** action. Select any advertised ID from the dropdown, then save settings. Each form uses its current draft connection; loading or selecting a model does not save settings or run generation.
 
+You can load the conversation model list while tasks run. To save a different conversation model ID, base URL or API key, pause the rooms with unfinished work and wait for their current actions to finish. A suspended task keeps its conversation and completed tool results, then uses the saved connection for its next model request when you resume the room. Advanced inference settings such as token limits, reasoning and timeouts require unfinished tasks to be completed or stopped.
+
 Manual ID entry remains available if the server does not implement `GET /models`, the list is empty, or the required ID is not advertised. A list does not certify tool calling, vision, image generation or editing support. Loom shows the advertised IDs without guessing capabilities from model names, and retains a custom selected ID when it is absent from the list.
 
 Conversation and image credentials remain separate even when both endpoints share one origin. Each saved key is reused only for its own configured origin; an explicitly entered draft key is used only for that request until the settings are saved. Changing the connection or key invalidates old results, and late responses cannot replace the new connection's list.

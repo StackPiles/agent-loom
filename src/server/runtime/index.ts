@@ -28,8 +28,8 @@ import {
   type AgentBeforeSettleEvent,
 } from '@earendil-works/pi-coding-agent';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
-import type { Task } from '../../shared/types.js';
-import { modelImageInputEnabled } from '../../shared/model-settings.js';
+import type { ModelSettings, Task } from '../../shared/types.js';
+import { modelConnectionChanged, modelImageInputEnabled } from '../../shared/model-settings.js';
 import { imageInputLimits } from '../../shared/image-inputs.js';
 import { autonomousWakeupPolicy } from '../../shared/work.js';
 import {
@@ -94,6 +94,8 @@ export type {
   RuntimeShutdownReason,
   NewTask,
 } from './contract.js';
+
+const LOCAL_MODEL_KEY_PLACEHOLDER = 'local-no-key';
 
 interface RunningTask {
   task: Task;
@@ -781,12 +783,6 @@ export function createRuntime(host: RuntimeHost): Runtime {
           );
         output = await runDemo(context, registry, gate, append);
       } else {
-        const baseUrl = new URL(settings.model.baseUrl);
-        if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password)
-          throw new Error(
-            'Set a valid HTTP(S) OpenAI-compatible base URL in Settings, without credentials embedded in the URL.',
-          );
-        if (!settings.model.modelId.trim()) throw new Error('Set the model ID in Settings first.');
         await mkdir(settings.workspacePath, { recursive: true });
         throwIfAborted(controller.signal);
         const agentDir = path.join(host.dataDir, 'pi');
@@ -798,7 +794,6 @@ export function createRuntime(host: RuntimeHost): Runtime {
           allowModelNetwork: false,
           refreshOnCreate: false,
         });
-        const modelApiKey = host.getSecrets().modelApiKey;
         // Server mode preserves the endpoint's own defaults and still displays
         // clear-text reasoning it returns. Effort is sent only after explicit opt-in.
         const {
@@ -806,39 +801,63 @@ export function createRuntime(host: RuntimeHost): Runtime {
           thinkingLevel,
           thinkingLevelMap,
         } = reasoningConfiguration(settings.model);
-        modelRuntime.registerProvider('loom-local', {
-          name: 'Agent Loom local model',
-          api: 'openai-completions',
-          baseUrl: baseUrl.href.replace(/\/$/, ''),
-          authHeader: Boolean(modelApiKey),
-          models: [
-            {
-              id: settings.model.modelId,
-              name: settings.model.modelId,
-              api: 'openai-completions',
-              input: modelImageInputEnabled(settings) ? ['text', 'image'] : ['text'],
-              reasoning: openAIReasoning,
-              ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-              contextWindow: settings.model.contextWindow,
-              maxTokens: settings.model.maxOutputTokens,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              compat: {
-                supportsStore: false,
-                supportsDeveloperRole: false,
-                supportsReasoningEffort: openAIReasoning,
-                ...(openAIReasoning ? { thinkingFormat: 'openai' as const } : {}),
-                supportsUsageInStreaming: true,
-                maxTokensField: 'max_tokens',
-                supportsStrictMode: false,
+        const registerModel = ({
+          baseUrl,
+          modelId,
+        }: Pick<ModelSettings, 'baseUrl' | 'modelId'>) => {
+          const url = new URL(baseUrl);
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+            throw new Error(
+              'Set a valid HTTP(S) OpenAI-compatible base URL in Settings, without credentials embedded in the URL.',
+            );
+          if (!modelId.trim()) throw new Error('Set the model ID in Settings first.');
+          modelRuntime.registerProvider('loom-local', {
+            name: 'Agent Loom local model',
+            api: 'openai-completions',
+            baseUrl: url.href.replace(/\/$/, ''),
+            models: [
+              {
+                id: modelId,
+                name: modelId,
+                api: 'openai-completions',
+                input: modelImageInputEnabled(settings) ? ['text', 'image'] : ['text'],
+                reasoning: openAIReasoning,
+                ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+                contextWindow: settings.model.contextWindow,
+                maxTokens: settings.model.maxOutputTokens,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                compat: {
+                  supportsStore: false,
+                  supportsDeveloperRole: false,
+                  supportsReasoningEffort: openAIReasoning,
+                  ...(openAIReasoning ? { thinkingFormat: 'openai' as const } : {}),
+                  supportsUsageInStreaming: true,
+                  maxTokensField: 'max_tokens',
+                  supportsStrictMode: false,
+                },
               },
-            },
-          ],
-        });
-        // A non-secret placeholder satisfies Pi's provider configuration check.
-        // The stream adapter explicitly removes Authorization for a keyless server.
-        await modelRuntime.setRuntimeApiKey('loom-local', modelApiKey || 'local-no-key');
-        const model = modelRuntime.getModel('loom-local', settings.model.modelId);
-        if (!model) throw new Error('The configured model could not be registered with Pi.');
+            ],
+          });
+          const selected = modelRuntime.getModel('loom-local', modelId);
+          if (!selected) throw new Error('The configured model could not be registered with Pi.');
+          return selected;
+        };
+        let model = registerModel(settings.model);
+        // Pi's availability check uses a placeholder. The dispatch path reads the
+        // saved credential together with the actual connection for each request.
+        await modelRuntime.setRuntimeApiKey('loom-local', LOCAL_MODEL_KEY_PLACEHOLDER);
+        const readModel = () => {
+          const { model: saved } = host.getSettings?.() ?? host.getSnapshot().settings;
+          if (modelConnectionChanged(settings.model, saved)) {
+            model = registerModel(saved);
+            settings.model.baseUrl = saved.baseUrl;
+            settings.model.modelId = saved.modelId;
+            // Keep Pi's next turn and overflow checks on the same model. Updating
+            // the live selection leaves any in-progress compaction branch intact.
+            if (job.session) job.session.agent.state.model = model;
+          }
+          return model;
+        };
         // A custom output ceiling can approach the whole window. It is not a
         // promise to reserve that much on every turn: retain input room for
         // compaction while the send-time budget can still allow larger answers.
@@ -853,6 +872,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
           modelRuntime,
           gate,
           context,
+          readModel,
           () => job.session?.sessionId,
           (conversation) => {
             measureSessionGrowth();
@@ -1008,7 +1028,9 @@ export function createRuntime(host: RuntimeHost): Runtime {
           input: modelImageInputEnabled(settings) ? ['text', 'image'] : ['text'],
         });
         compactor = createContextCompaction({
-          model,
+          get model() {
+            return model;
+          },
           maxInputTokens: compactionInputTokens,
           measure: (transcript) => estimateContextTokens(transcript).tokens,
           prepareMeasurement: (transcript, branch) =>
@@ -1259,6 +1281,11 @@ export function createRuntime(host: RuntimeHost): Runtime {
         job.session = session;
         taskInputs.restore(session);
         session.agent.toolExecution = 'sequential';
+        const prepareNextTurn = session.agent.prepareNextTurnWithContext;
+        session.agent.prepareNextTurnWithContext = async (turn) => {
+          readModel();
+          return prepareNextTurn?.(turn);
+        };
         const finishTurn = session.agent.finishTurn;
         session.agent.finishTurn = async (turn, signal) => {
           const decision = await finishTurn?.(turn, signal);
@@ -1469,6 +1496,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
             try {
               measureSessionGrowth();
               assertSessionMemory();
+              readModel();
               await compactor.repairOversizedSummary(session);
               assertSessionMemory();
               await session.prompt(
@@ -1786,6 +1814,7 @@ function installInferenceGate(
   modelRuntime: ModelRuntime,
   gate: InferenceGate,
   context: ToolContext,
+  readModel: () => Model<string>,
   conversationSessionId: () => string | undefined,
   assertContextReady: (conversation: boolean) => void,
   currentBranch: () => SessionEntry[],
@@ -1802,7 +1831,7 @@ function installInferenceGate(
   let contextRecoveryAttempted = false;
   const previousInput = task.inputTokens || 0;
   const previousOutput = task.outputTokens || 0;
-  modelRuntime.streamSimple = (model, transcript, options) => {
+  modelRuntime.streamSimple = (preparedModel, transcript, options) => {
     const stream = createAssistantMessageEventStream();
     const callerSignal = options?.signal
       ? AbortSignal.any([options.signal, context.signal])
@@ -1829,6 +1858,7 @@ function installInferenceGate(
           });
       };
       let correctionPending = false;
+      let model = preparedModel;
       let requestedMaxTokens = Math.min(
         settings.model.maxOutputTokens,
         options?.maxTokens ?? settings.model.maxOutputTokens,
@@ -1848,6 +1878,10 @@ function installInferenceGate(
           throwIfAborted(signal);
           assertContextReady(conversation);
           host.assertWorkTask?.(task.id, true);
+          // The request may have been prepared before the room paused. Read the
+          // saved connection and its key together after capacity admits this turn.
+          model = readModel();
+          const modelApiKey = host.getSecrets().modelApiKey;
           refreshImagePreferences(context);
           const imageInputEnabled = modelImageInputEnabled(settings);
           const request = projectModelImageInput(
@@ -1921,6 +1955,7 @@ function installInferenceGate(
               return original(request.model, hydratedTranscript!, {
                 ...options,
                 ...requestOptions,
+                apiKey: modelApiKey || LOCAL_MODEL_KEY_PLACEHOLDER,
                 maxTokens: budget.maxTokens,
                 temperature: settings.model.temperature,
                 onPayload: async (payload, selected) => {
@@ -1934,9 +1969,10 @@ function installInferenceGate(
                     sentMaxTokens = ceiling;
                   return transformed;
                 },
-                headers: host.getSecrets().modelApiKey
-                  ? options?.headers
-                  : { ...options?.headers, Authorization: null },
+                headers: {
+                  ...options?.headers,
+                  Authorization: modelApiKey ? `Bearer ${modelApiKey}` : null,
+                },
                 identity: { userAgent: { custom: 'AgentLoom/0.1' }, attribution: null },
               });
             },

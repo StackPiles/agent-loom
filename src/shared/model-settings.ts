@@ -1,4 +1,10 @@
-import type { ImageSettings, InferenceSettings, ReasoningEffort, Settings } from './types.js';
+import type {
+  ImageSettings,
+  InferenceSettings,
+  ModelSettings,
+  ReasoningEffort,
+  Settings,
+} from './types.js';
 import { DEFAULT_IMAGE_LIMIT_SETTINGS } from './image-inputs.js';
 
 export const REASONING_EFFORTS = [
@@ -26,6 +32,40 @@ export const IMAGE_STEP_PARAMETERS = [
   'num_inference_steps',
   'sample_steps',
 ] as const satisfies readonly NonNullable<ImageSettings['stepsParameter']>[];
+
+export function normalizeModelBaseUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).href.replace(/\/+$/, '');
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+type ModelConnection = Pick<ModelSettings, 'baseUrl' | 'modelId'>;
+
+export function modelConnectionChanged(current: ModelConnection, next: ModelConnection): boolean {
+  return (
+    current.modelId !== next.modelId ||
+    normalizeModelBaseUrl(current.baseUrl) !== normalizeModelBaseUrl(next.baseUrl)
+  );
+}
+
+export function modelTuningChanged(current: ModelSettings, next: ModelSettings): boolean {
+  return (
+    (['contextWindow', 'maxOutputTokens', 'temperature'] as const).some(
+      (key) => current[key] !== next[key],
+    ) ||
+    (['responseTimeoutSeconds', 'idleTimeoutSeconds'] as const).some(
+      (key) =>
+        (current[key] ?? DEFAULT_MODEL_TIMEOUTS[key]) !==
+        (next[key] ?? DEFAULT_MODEL_TIMEOUTS[key]),
+    ) ||
+    (current.reasoningMode ?? 'server') !== (next.reasoningMode ?? 'server') ||
+    (current.reasoningEffort ?? 'medium') !== (next.reasoningEffort ?? 'medium')
+  );
+}
 
 /** Default size, timeout and capacity; explicit saved values remain unchanged. */
 export const IMAGE_2K_PARALLEL_PRESET = {

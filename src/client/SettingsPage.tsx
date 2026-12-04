@@ -21,7 +21,10 @@ import {
   DEFAULT_MODEL_TIMEOUTS,
   IMAGE_STEP_LIMITS,
   MODEL_TIMEOUT_LIMITS,
+  modelConnectionChanged,
   modelImageInputEnabled,
+  modelTuningChanged,
+  normalizeModelBaseUrl,
   REASONING_EFFORTS,
 } from '../shared/model-settings';
 import { api } from './api';
@@ -51,15 +54,6 @@ const reasoningLabels: Record<ReasoningEffort, [string, string]> = {
 };
 function withinTokenRange(value: number, range: TokenRange) {
   return Number.isInteger(value) && value >= range.min && value <= range.max;
-}
-function normalizedBaseUrl(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) return '';
-  try {
-    return new URL(trimmed).href.replace(/\/+$/, '');
-  } catch {
-    return trimmed.replace(/\/+$/, '');
-  }
 }
 function tokenChoices(range: TokenRange, current: number, saved: number) {
   const values = new Set<number>([current, saved]);
@@ -115,8 +109,8 @@ export function SettingsPage() {
       !data.rooms.find((room) => room.id === task.roomId)?.paused ||
       (task.status !== 'queued' && !pausedTasks.has(task.id)),
   );
-  const imageSettingsLocked = connected === false || hasUnpausedTasks;
-  const imageSettingsLockReason =
+  const modelSettingsLocked = connected === false || hasUnpausedTasks;
+  const modelSettingsLockReason =
     connected === false
       ? t(
           '接続が切れているため、作業の休止を確認できません。再接続してから変更してください。',
@@ -181,11 +175,19 @@ export function SettingsPage() {
   };
   const configured = !!data.settings.model.modelId;
   const imageInputEnabled = modelImageInputEnabled(draft);
+  const hasModelConnectionChanges =
+    modelConnectionChanged(data.settings.model, {
+      ...draft.model,
+      modelId: draft.model.modelId.trim(),
+    }) ||
+    (modelKeyDirty && (modelKey !== '' || data.settings.model.apiKeyConfigured));
+  const modelTuningSaveBlocked =
+    hasActiveTasks && modelTuningChanged(data.settings.model, draft.model);
   const savedImages = { ...defaultImageSettings, ...data.settings.images };
   const hasImageConfigurationChanges =
     (imageKeyDirty && (imageKey !== '' || savedImages.apiKeyConfigured)) ||
     (imagesDirty &&
-      (normalizedBaseUrl(images.baseUrl) !== normalizedBaseUrl(savedImages.baseUrl) ||
+      (normalizeModelBaseUrl(images.baseUrl) !== normalizeModelBaseUrl(savedImages.baseUrl) ||
         images.modelId.trim() !== savedImages.modelId.trim() ||
         images.size.trim() !== savedImages.size.trim() ||
         (
@@ -202,7 +204,9 @@ export function SettingsPage() {
         ).some((key) => images[key] !== savedImages[key])));
   const hasImageSettingsChanges =
     imageInputEnabled !== modelImageInputEnabled(data.settings) || hasImageConfigurationChanges;
-  const imageSettingsSaveBlocked = hasImageSettingsChanges && imageSettingsLocked;
+  const modelSettingsSaveBlocked =
+    modelTuningSaveBlocked ||
+    ((hasModelConnectionChanges || hasImageSettingsChanges) && modelSettingsLocked);
   const imageLimitsValid = !imageLimitSettingsError(images);
   const imageStepsValid =
     images.steps == null ||
@@ -251,7 +255,7 @@ export function SettingsPage() {
   };
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (saving || imageSettingsSaveBlocked || pickingWorkspace || !draft.workspacePath.trim())
+    if (saving || modelSettingsSaveBlocked || pickingWorkspace || !draft.workspacePath.trim())
       return;
     if (!handoffLimitValid) {
       toast(
@@ -298,7 +302,7 @@ export function SettingsPage() {
         'PUT',
         {
           model: {
-            baseUrl: draft.model.baseUrl.trim().replace(/\/$/, ''),
+            baseUrl: normalizeModelBaseUrl(draft.model.baseUrl),
             modelId: draft.model.modelId.trim(),
             contextWindow: draft.model.contextWindow,
             maxOutputTokens: draft.model.maxOutputTokens,
@@ -330,7 +334,7 @@ export function SettingsPage() {
                 images: {
                   enabled: images.enabled,
                   permission: images.permission ?? 'inherit',
-                  baseUrl: normalizedBaseUrl(images.baseUrl),
+                  baseUrl: normalizeModelBaseUrl(images.baseUrl),
                   modelId: images.modelId.trim(),
                   size: images.size.trim(),
                   steps: images.steps ?? null,
@@ -374,8 +378,8 @@ export function SettingsPage() {
         <PageHeader
           title={t('設定', 'Settings')}
           description={t(
-            '言語モデルの接続先は、作業を完了または中断してから変更できます。画像入力と画像生成モデルの設定は、すべての作業が休止すると変更できます。同時生成の上限は実行中も調整できます。',
-            'Finish or interrupt tasks before changing the language model connection. Image input and image generation settings can change once all work is fully paused. You can adjust the concurrency limit while tasks run.',
+            '会話モデルの接続と画像設定は、すべての作業が休止すると保存できます。同時生成の上限は実行中も調整できます。',
+            'Save model connections and image settings once all work has paused. You can adjust the concurrency limit while tasks run.',
           )}
         />
         {!configured && (
@@ -452,7 +456,7 @@ export function SettingsPage() {
                   onChange={(modelId) => setModel({ modelId })}
                   apiKey={modelKey}
                   keyDirty={modelKeyDirty}
-                  disabled={hasActiveTasks || connected === false || saving}
+                  disabled={connected === false || saving}
                 />
                 <Field
                   label={t('APIキー（必要な場合）', 'API key (if required)')}
@@ -513,9 +517,9 @@ export function SettingsPage() {
                   )}
                   checked={imageInputEnabled}
                   onChange={(imageInput) => setModel({ imageInput })}
-                  disabled={imageSettingsLocked || saving}
+                  disabled={modelSettingsLocked || saving}
                 />
-                {imageSettingsLockReason && <p className="field-hint">{imageSettingsLockReason}</p>}
+                {modelSettingsLockReason && <p className="field-hint">{modelSettingsLockReason}</p>}
               </div>
               <details className="advanced-settings">
                 <summary>
@@ -710,6 +714,14 @@ export function SettingsPage() {
                     )}
                   </p>
                 )}
+                {modelTuningSaveBlocked && (
+                  <p className="form-error" role="alert">
+                    {t(
+                      '未完了の作業がある間は、推論の詳細設定を保存できません。',
+                      'Finish or stop active tasks before saving advanced inference settings.',
+                    )}
+                  </p>
+                )}
               </details>
             </div>
           </section>
@@ -734,8 +746,8 @@ export function SettingsPage() {
               setImageKeyDirty(true);
               setDirty(true);
             }}
-            disabled={imageSettingsLocked || saving}
-            disabledReason={imageSettingsLockReason}
+            disabled={modelSettingsLocked || saving}
+            disabledReason={modelSettingsLockReason}
             permissionDisabled={saving}
           />
           <BrowserSettings
@@ -1051,7 +1063,7 @@ export function SettingsPage() {
               busy={saving}
               disabled={
                 !hasChanges ||
-                imageSettingsSaveBlocked ||
+                modelSettingsSaveBlocked ||
                 !tokenLimitsValid ||
                 !modelTimeoutsValid ||
                 !imageStepsValid ||
