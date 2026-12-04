@@ -628,7 +628,7 @@ test('pause intent, displayed wait states, unknown runtime state and other live 
   }
 });
 
-test('paused image settings edits cannot change pinned text connections, text budgets, browser input, workspace or demo mode', async (t) => {
+test('paused model and image settings edits cannot change pinned inference tuning, browser input, workspace or demo mode', async (t) => {
   const f = await fixture(t);
   const configured = await f.save({
     model: {
@@ -649,8 +649,7 @@ test('paused image settings edits cannot change pinned text connections, text bu
   const task = f.controller.enqueueTask({
     roomId: 'room_lounge',
     botId: 'bot_aster',
-    prompt:
-      'Image settings can change while text connections and other execution settings stay pinned.',
+    prompt: 'Model connections can change while advanced inference settings stay pinned.',
   });
   f.controller.updateTask(task.id, { status: 'waiting_tool' });
   f.controller.runtime!.isTaskSuspended = (id) => id === task.id;
@@ -661,10 +660,8 @@ test('paused image settings edits cannot change pinned text connections, text bu
     workspacePath?: string;
     demoMode?: boolean;
   }> = [
-    { model: { baseUrl: 'http://other-text.example.test/v1' } },
-    { model: { modelId: 'other-model' } },
     { model: { responseTimeoutSeconds: 2345 } },
-    { model: { apiKey: 'synthetic-rejected-model-key' } },
+    { model: { contextWindow: 131072 } },
     { browser: { includeScreenshotsInModel: true } },
     { workspacePath: join(f.directory, 'different-workspace') },
     { demoMode: !f.store.settings().demoMode },
@@ -672,7 +669,13 @@ test('paused image settings edits cannot change pinned text connections, text bu
   for (const patch of pinned) {
     const blocked = await f.save({
       ...patch,
-      model: { imageInput: true, ...patch.model },
+      model: {
+        baseUrl: 'http://other-text.example.test/v1',
+        modelId: 'other-model',
+        apiKey: 'synthetic-rejected-model-key',
+        imageInput: true,
+        ...patch.model,
+      },
       images: {
         baseUrl: 'http://other-images.example.test/v1',
         modelId: 'new-paused-image-model',

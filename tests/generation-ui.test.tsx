@@ -466,8 +466,15 @@ test('sampling steps retain server defaults, validate integers and explicitly cl
   assert.equal(saved.body.images.apiKey, undefined);
 });
 
-test('model lists use separate draft connections and keys, then persist both explicit selections on Save', async () => {
+test('fully paused work can load both model lists from draft connections and save the selected IDs', async () => {
   const data = fixture();
+  data.rooms[0].paused = true;
+  data.tasks = [job('parked', 'bot_aster', 'waiting_model')];
+  data.queue = {
+    active: 0,
+    waiting: 1,
+    waitingTasks: [{ taskId: 'parked', reason: 'paused' }],
+  };
   data.settings.images = {
     ...DEFAULT_IMAGE_SETTINGS,
     enabled: true,
@@ -612,7 +619,7 @@ test('individual image controls preserve saved choices until the settings are sa
   assert.equal(saved.body.permissions.network, 'allow');
 });
 
-test('live capacity remains editable while model changes are locked, and room policy requires idle work', async () => {
+test('model discovery and live capacity are available while connection saves require paused work', async () => {
   const data = fixture();
   data.tasks = [job('active')];
   data.settings.images = {
@@ -627,6 +634,12 @@ test('live capacity remains editable while model changes are locked, and room po
   assert.equal(document.querySelector<HTMLFieldSetElement>('.image-model-fields')!.disabled, true);
   assert.equal(field('Sampling steps').matches(':disabled'), true);
   assert.equal(select('Sampling-step format').matches(':disabled'), true);
+  await click(button('Load model list'));
+  await choose(select('Available models'), 'model-model-1');
+  assert.equal(button('Save changes').disabled, true);
+  await save();
+  assert.equal(mutations.length, 0);
+  await input(field('Model ID'), data.settings.model.modelId);
   const discovery = button('Load image model list');
   assert.equal(discovery.disabled, true);
   await click(discovery);

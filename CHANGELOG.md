@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.2 — 2026-12-04
+
+- Save a new conversation model URL, ID or API key once all unfinished work has paused. Resumed tasks use the saved connection on their next model request and keep their completed tool results.
+- Load the conversation model list from Settings while tasks are running or paused.
+
 ## 0.23.1 — 2026-11-29
 
 - Keep the inbox open after sending a notification reply, including image-only replies and successful retries. Show the existing delivery confirmation and open the original room only when the owner chooses **Open conversation**.

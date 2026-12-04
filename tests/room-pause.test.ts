@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +31,9 @@ interface HeldRequest {
 }
 
 interface RequestRecord extends HeldRequest {
+  host?: string;
+  authorization?: string;
+  model: string;
   messages: Array<{ role: string; content?: unknown; tool_call_id?: string }>;
   declaredTools: Array<{
     function: {
@@ -53,7 +56,7 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
   const imageRequests: unknown[] = [];
   const imageHeaders: Array<{ authorization?: string }> = [];
   const imageResponses: HeldRequest[] = [];
-  const server = createServer(async (request, response) => {
+  const handleRequest: RequestListener = async (request, response) => {
     if (request.url?.startsWith('/held-tool/')) {
       const marker = request.url.slice('/held-tool/'.length);
       const record: HeldRequest = {
@@ -107,6 +110,7 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
       return;
     }
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+      model: string;
       messages: RequestRecord['messages'];
       tools?: RequestRecord['declaredTools'];
     };
@@ -128,6 +132,9 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
     };
     const record: RequestRecord = {
       marker,
+      host: request.headers.host,
+      authorization: request.headers.authorization,
+      model: payload.model,
       messages: payload.messages,
       declaredTools: payload.tools ?? [],
       response,
@@ -161,7 +168,9 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
     requests.push(record);
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     send({ role: 'assistant', content: `partial-${marker} ` });
-  });
+  };
+  const server = createServer(handleRequest);
+  const additionalServers: Server[] = [];
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
@@ -171,6 +180,11 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
     for (const request of [...requests, ...toolRequests, ...imageResponses])
       request.response.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await Promise.all(
+      additionalServers.map(
+        (endpoint) => new Promise<void>((resolve) => endpoint.close(() => resolve())),
+      ),
+    );
     await rm(directory, { recursive: true, force: true });
   });
   const configured = await instance.app.inject({
@@ -199,6 +213,14 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
     imageHeaders,
     imageResponses,
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    async anotherModelEndpoint() {
+      const endpoint = createServer(handleRequest);
+      await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve));
+      additionalServers.push(endpoint);
+      const address = endpoint.address();
+      assert.ok(address && typeof address !== 'string');
+      return `http://127.0.0.1:${address.port}/v1`;
+    },
     heldCommand(marker: string) {
       assert.match(marker, /^PAUSE_[A-Z_]+$/);
       return `node -e "fetch('http://127.0.0.1:${address.port}/held-tool/${marker}').then(r=>r.text()).then(console.log)"`;
@@ -1307,6 +1329,97 @@ test(
     );
     followup.complete();
     await f.done(first);
+  },
+);
+
+test(
+  'a suspended task switches endpoint, ID and credential on its next request and keeps its tool result',
+  { timeout: 35_000 },
+  async (t) => {
+    const f = await fixture(t, 1);
+    const save = (payload: object) =>
+      f.app.inject({ method: 'PUT', url: '/api/settings', payload });
+    assert.equal(
+      (await save({ model: { apiKey: 'before-pause-key' }, permissions: { fileWrite: 'allow' } }))
+        .statusCode,
+      200,
+    );
+    const nextBaseUrl = await f.anotherModelEndpoint();
+    const nextModel = { baseUrl: nextBaseUrl, modelId: 'after-pause', apiKey: 'after-pause-key' };
+    const room = await f.room('Switch model connection');
+    const other = await f.room('Inference occupant');
+    const first = f.start(room.id, 'PAUSE_SWITCH_MODEL');
+    const initial = await f.request(first.prompt);
+    assert.equal(initial.host, new URL(f.baseUrl).host);
+    assert.equal(initial.authorization, 'Bearer before-pause-key');
+
+    await f.pause(room);
+    const draining = await save({ model: nextModel });
+    assert.equal(draining.statusCode, 409, draining.body);
+    await f.resume(room);
+
+    const occupant = f.start(other.id, 'PAUSE_SWITCH_OCCUPANT');
+    await until(
+      () => f.waitingReason(occupant) === 'inference',
+      'other room is queued for inference',
+    );
+    const callId = initial.tool('write_file', {
+      path: 'before-switch.txt',
+      content: 'Keep this result.',
+    });
+    const blocker = await f.request(occupant.prompt);
+    await until(() => f.waitingReason(first) === 'inference', 'follow-up already prepared');
+    await f.pause(room);
+    await until(() => f.waitingReason(first) === 'paused', 'prepared follow-up suspended');
+    assert.equal(
+      (await save({ model: nextModel })).statusCode,
+      409,
+      'another room is still active',
+    );
+    blocker.complete();
+    await f.done(occupant);
+
+    const beforeTask = f.task(first);
+    const beforeOperations = f.operations(first);
+    assert.equal(beforeOperations.length, 1);
+    assert.equal(beforeOperations[0].status, 'completed');
+    const saved = await save({ model: nextModel });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().model.modelId, nextModel.modelId);
+    assert.equal(saved.body.includes(nextModel.apiKey), false);
+    assert.deepEqual(f.task(first), beforeTask);
+    assert.deepEqual(f.operations(first), beforeOperations);
+    assert.equal(f.waitingReason(first), 'paused');
+    assert.equal(f.requests.length, 2);
+
+    await f.resume(room);
+    const continued = await f.request(first.prompt, 2);
+    assert.equal(continued.host, new URL(nextBaseUrl).host);
+    assert.equal(continued.model, nextModel.modelId);
+    assert.equal(continued.authorization, 'Bearer after-pause-key');
+    assert.ok(
+      continued.messages.some(
+        (message) => message.role === 'tool' && message.tool_call_id === callId,
+      ),
+    );
+    await f.pause(room);
+    continued.tool('room_context', {});
+    await until(() => f.waitingReason(first) === 'paused', 'tool continuation suspended');
+    const keyless = await save({ model: { baseUrl: f.baseUrl } });
+    assert.equal(keyless.statusCode, 200, keyless.body);
+    assert.equal(keyless.json().model.apiKeyConfigured, false);
+    await f.resume(room);
+    const finalRequest = await f.request(first.prompt, 3);
+    assert.equal(finalRequest.host, new URL(f.baseUrl).host);
+    assert.equal(
+      finalRequest.authorization,
+      undefined,
+      'the other origin’s key must not follow the task',
+    );
+    finalRequest.complete();
+    assert.equal((await f.done(first)).startedAt, beforeTask.startedAt);
+    assert.deepEqual(f.operations(first), beforeOperations);
+    assert.equal(f.requests.length, 4);
   },
 );
 
