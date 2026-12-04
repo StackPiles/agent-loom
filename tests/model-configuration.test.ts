@@ -546,7 +546,7 @@ test('all image settings and the preset can change for paused queued or runtime-
   assert.equal(stops, 0, 'saving image settings must not interrupt or requeue a continuation');
 });
 
-test('pause intent, displayed wait states, unknown runtime state and other live rooms cannot unlock any image settings', async (t) => {
+test('pause intent, displayed wait states, unknown runtime state and other live rooms cannot unlock model tuning or image settings', async (t) => {
   for (const state of ['unknown', 'draining', 'unpaused', 'mixed'] as const) {
     const f = await fixture(t);
     const configured = await f.save({
@@ -596,6 +596,12 @@ test('pause intent, displayed wait states, unknown runtime state and other live 
     const tasks = f.store.list<Task>('tasks');
     const configurations = f.configurations();
     for (const changes of [
+      { model: { contextWindow: 131072 } },
+      { model: { maxOutputTokens: 128 } },
+      { model: { temperature: 0.1 } },
+      { model: { reasoningMode: 'openai', reasoningEffort: 'high' } },
+      { model: { responseTimeoutSeconds: 2345 } },
+      { model: { idleTimeoutSeconds: 79 } },
       { model: { imageInput: true } },
       { images: { enabled: true } },
       { images: { baseUrl: 'http://other-images.example.test:5001/v1' } },
@@ -628,7 +634,40 @@ test('pause intent, displayed wait states, unknown runtime state and other live 
   }
 });
 
-test('paused model and image settings edits cannot change pinned inference tuning, browser input, workspace or demo mode', async (t) => {
+test('advanced model settings can change for queued and suspended tasks without resuming them', async (t) => {
+  const f = await fixture(t);
+  f.controller.pauseRoom('room_lounge');
+  const task = f.controller.enqueueTask({
+    roomId: 'room_lounge',
+    botId: 'bot_aster',
+    prompt: 'Keep this task paused while advanced model settings change.',
+  });
+  for (const status of ['queued', 'waiting_model', 'waiting_tool', 'awaiting_approval'] as const) {
+    f.controller.updateTask(task.id, { status });
+    f.controller.runtime!.isTaskSuspended = (id) => id === task.id;
+    const previous = f.store.settings().model;
+    const model = {
+      contextWindow: previous.contextWindow === 65536 ? 131072 : 65536,
+      maxOutputTokens: previous.maxOutputTokens === 2048 ? 4096 : 2048,
+      temperature: previous.temperature === 0.2 ? 0.5 : 0.2,
+      reasoningMode: previous.reasoningMode === 'openai' ? 'server' : 'openai',
+      reasoningEffort: previous.reasoningEffort === 'ultra' ? 'high' : 'ultra',
+      responseTimeoutSeconds: previous.responseTimeoutSeconds === 2345 ? 1234 : 2345,
+      idleTimeoutSeconds: previous.idleTimeoutSeconds === 79 ? 91 : 79,
+    };
+    const before = f.store.list<Task>('tasks');
+    const saved = await f.save({ model });
+    assert.equal(saved.statusCode, 200, saved.body);
+    for (const [key, value] of Object.entries(model)) {
+      assert.equal(saved.json().model[key], value, key);
+      assert.equal(f.store.settings().model[key as keyof Settings['model']], value, key);
+    }
+    assert.deepEqual(f.store.list<Task>('tasks'), before);
+    assert.equal(f.store.get<Room>('rooms', task.roomId)!.paused, true);
+  }
+});
+
+test('paused model and image settings edits cannot change pinned browser input, workspace or demo mode', async (t) => {
   const f = await fixture(t);
   const configured = await f.save({
     model: {
@@ -649,7 +688,7 @@ test('paused model and image settings edits cannot change pinned inference tunin
   const task = f.controller.enqueueTask({
     roomId: 'room_lounge',
     botId: 'bot_aster',
-    prompt: 'Model connections can change while advanced inference settings stay pinned.',
+    prompt: 'Model settings can change while browser input and workspace stay pinned.',
   });
   f.controller.updateTask(task.id, { status: 'waiting_tool' });
   f.controller.runtime!.isTaskSuspended = (id) => id === task.id;
@@ -660,8 +699,6 @@ test('paused model and image settings edits cannot change pinned inference tunin
     workspacePath?: string;
     demoMode?: boolean;
   }> = [
-    { model: { responseTimeoutSeconds: 2345 } },
-    { model: { contextWindow: 131072 } },
     { browser: { includeScreenshotsInModel: true } },
     { workspacePath: join(f.directory, 'different-workspace') },
     { demoMode: !f.store.settings().demoMode },

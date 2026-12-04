@@ -281,18 +281,17 @@ export function registerIntegrationRoutes(
       );
     if (
       tasks.length &&
-      (tuningChanged ||
-        (workspaceChanged &&
+      ((workspaceChanged &&
           tasks.some((task) => !store.get<Room>('rooms', task.roomId)?.workspacePath)) ||
         settings.demoMode !== current.demoMode)
     ) {
       problem(
-        'Finish or stop active tasks before changing advanced text-model settings, the workspace, or demo mode.',
+        'Finish or stop active tasks before changing the workspace or demo mode.',
         409,
       );
     }
     if (
-      (connectionChanged || imageInputChanged || imagesChanged) &&
+      (modelChanged || imagesChanged) &&
       tasks.some(
         (task) =>
           store.get<Room>('rooms', task.roomId)?.paused !== true ||
@@ -300,7 +299,7 @@ export function registerIntegrationRoutes(
       )
     )
       problem(
-        'Pause all rooms and wait for their current actions to finish before changing model connections or image settings.',
+        'Pause all rooms and wait for their current actions to finish before changing model connections, advanced inference or image settings.',
         409,
       );
     mkdirSync(settings.workspacePath, { recursive: true, mode: 0o700 });

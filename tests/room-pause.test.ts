@@ -34,6 +34,9 @@ interface RequestRecord extends HeldRequest {
   host?: string;
   authorization?: string;
   model: string;
+  maxTokens?: number;
+  temperature?: number;
+  reasoningEffort?: string;
   messages: Array<{ role: string; content?: unknown; tool_call_id?: string }>;
   declaredTools: Array<{
     function: {
@@ -111,6 +114,10 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
     }
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
       model: string;
+      max_tokens?: number;
+      max_completion_tokens?: number;
+      temperature?: number;
+      reasoning_effort?: string;
       messages: RequestRecord['messages'];
       tools?: RequestRecord['declaredTools'];
     };
@@ -135,6 +142,9 @@ async function fixture(t: TestContext, capacity = 2, holdImages = false) {
       host: request.headers.host,
       authorization: request.headers.authorization,
       model: payload.model,
+      maxTokens: payload.max_tokens ?? payload.max_completion_tokens,
+      temperature: payload.temperature,
+      reasoningEffort: payload.reasoning_effort,
       messages: payload.messages,
       declaredTools: payload.tools ?? [],
       response,
@@ -1345,7 +1355,18 @@ test(
       200,
     );
     const nextBaseUrl = await f.anotherModelEndpoint();
-    const nextModel = { baseUrl: nextBaseUrl, modelId: 'after-pause', apiKey: 'after-pause-key' };
+    const nextModel = {
+      baseUrl: nextBaseUrl,
+      modelId: 'after-pause',
+      apiKey: 'after-pause-key',
+      contextWindow: 65536,
+      maxOutputTokens: 4096,
+      temperature: 0.3,
+      reasoningMode: 'openai',
+      reasoningEffort: 'high',
+      responseTimeoutSeconds: 2345,
+      idleTimeoutSeconds: 79,
+    };
     const room = await f.room('Switch model connection');
     const other = await f.room('Inference occupant');
     const first = f.start(room.id, 'PAUSE_SWITCH_MODEL');
@@ -1397,6 +1418,9 @@ test(
     assert.equal(continued.host, new URL(nextBaseUrl).host);
     assert.equal(continued.model, nextModel.modelId);
     assert.equal(continued.authorization, 'Bearer after-pause-key');
+    assert.equal(continued.maxTokens, 4096);
+    assert.equal(continued.temperature, 0.3);
+    assert.equal(continued.reasoningEffort, 'high');
     assert.ok(
       continued.messages.some(
         (message) => message.role === 'tool' && message.tool_call_id === callId,
@@ -1405,11 +1429,27 @@ test(
     await f.pause(room);
     continued.tool('room_context', {});
     await until(() => f.waitingReason(first) === 'paused', 'tool continuation suspended');
+    // The same model and connection can also change tuning without replacing
+    // the live session or replaying the completed operation.
+    const retuned = await save({
+      model: { maxOutputTokens: 2048, temperature: 0.2, reasoningMode: 'server' },
+    });
+    assert.equal(retuned.statusCode, 200, retuned.body);
+    await f.resume(room);
+    const retunedRequest = await f.request(first.prompt, 3);
+    assert.equal(retunedRequest.model, nextModel.modelId);
+    assert.equal(retunedRequest.authorization, 'Bearer after-pause-key');
+    assert.equal(retunedRequest.maxTokens, 2048);
+    assert.equal(retunedRequest.temperature, 0.2);
+    assert.equal(retunedRequest.reasoningEffort, undefined);
+    await f.pause(room);
+    retunedRequest.tool('room_context', {});
+    await until(() => f.waitingReason(first) === 'paused', 'retuned continuation suspended');
     const keyless = await save({ model: { baseUrl: f.baseUrl } });
     assert.equal(keyless.statusCode, 200, keyless.body);
     assert.equal(keyless.json().model.apiKeyConfigured, false);
     await f.resume(room);
-    const finalRequest = await f.request(first.prompt, 3);
+    const finalRequest = await f.request(first.prompt, 4);
     assert.equal(finalRequest.host, new URL(f.baseUrl).host);
     assert.equal(
       finalRequest.authorization,
@@ -1419,7 +1459,7 @@ test(
     finalRequest.complete();
     assert.equal((await f.done(first)).startedAt, beforeTask.startedAt);
     assert.deepEqual(f.operations(first), beforeOperations);
-    assert.equal(f.requests.length, 4);
+    assert.equal(f.requests.length, 5);
   },
 );
 

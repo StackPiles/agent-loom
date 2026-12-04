@@ -182,7 +182,7 @@ export function SettingsPage() {
     }) ||
     (modelKeyDirty && (modelKey !== '' || data.settings.model.apiKeyConfigured));
   const modelTuningSaveBlocked =
-    hasActiveTasks && modelTuningChanged(data.settings.model, draft.model);
+    modelSettingsLocked && modelTuningChanged(data.settings.model, draft.model);
   const savedImages = { ...defaultImageSettings, ...data.settings.images };
   const hasImageConfigurationChanges =
     (imageKeyDirty && (imageKey !== '' || savedImages.apiKeyConfigured)) ||
@@ -378,8 +378,8 @@ export function SettingsPage() {
         <PageHeader
           title={t('設定', 'Settings')}
           description={t(
-            '会話モデルの接続と画像設定は、すべての作業が休止すると保存できます。同時生成の上限は実行中も調整できます。',
-            'Save model connections and image settings once all work has paused. You can adjust the concurrency limit while tasks run.',
+            '会話モデルの接続・推論の詳細設定・画像設定は、すべての作業が休止すると保存できます。同時生成の上限は実行中も調整できます。',
+            'Save model connections, advanced inference and image settings once all work has paused. You can adjust the concurrency limit while tasks run.',
           )}
         />
         {!configured && (
@@ -716,10 +716,7 @@ export function SettingsPage() {
                 )}
                 {modelTuningSaveBlocked && (
                   <p className="form-error" role="alert">
-                    {t(
-                      '未完了の作業がある間は、推論の詳細設定を保存できません。',
-                      'Finish or stop active tasks before saving advanced inference settings.',
-                    )}
+                    {modelSettingsLockReason}
                   </p>
                 )}
               </details>

@@ -172,7 +172,7 @@ export function createContextCompaction(options: ContextCompactionOptions) {
   if (!Number.isFinite(options.maxInputTokens) || options.maxInputTokens <= 0) {
     throw new Error('Compaction requires a positive model input budget.');
   }
-  const maxInputTokens = Math.floor(options.maxInputTokens);
+  const getMaxInputTokens = () => Math.floor(options.maxInputTokens);
   const project =
     options.project ??
     ((branch: SessionEntry[]) =>
@@ -300,32 +300,29 @@ export function createContextCompaction(options: ContextCompactionOptions) {
     abortIfNeeded(plan.signal);
     assertUnchanged(plan.branch, plan.getCurrentBranch);
     const sourceTokens = plan.beforeTokens - plan.retainedTokens;
-    const availableTokens = maxInputTokens - plan.retainedTokens;
-    // Require substantial shrinkage of the replaced prefix and keep reserve for
-    // continued work. A repaired summary is below half its future repair trigger.
-    const targetTokens = Math.floor(
-      Math.min(sourceTokens / 2, availableTokens * 0.75, maxInputTokens / 8),
-    );
     const footer = fileFooter(plan.files);
     const footerTokens = Math.max(
       0,
       (await measure(candidate(plan.branch, plan.firstKeptEntryId, footer))) - plan.retainedTokens,
     );
-    if (targetTokens <= footerTokens) {
-      throw new Error(
-        'The retained conversation and required references leave no safe summary budget.',
-      );
-    }
-
     let usage: Usage | undefined;
     let afterTokens: number | undefined;
     throwIfFailed();
-    abortIfNeeded(plan.signal);
-    assertUnchanged(plan.branch, plan.getCurrentBranch);
-    plan.onGenerationStart?.(targetTokens);
     for (let attempt = 0; attempt < 2; attempt++) {
       abortIfNeeded(plan.signal);
       assertUnchanged(plan.branch, plan.getCurrentBranch);
+      // A summary may have waited for inference during a room pause. Recalculate
+      // the target on retry and validate against the current model budget.
+      const maxInputTokens = getMaxInputTokens();
+      const availableTokens = maxInputTokens - plan.retainedTokens;
+      const targetTokens = Math.floor(
+        Math.min(sourceTokens / 2, availableTokens * 0.75, maxInputTokens / 8),
+      );
+      if (targetTokens <= footerTokens)
+        throw new Error(
+          'The retained conversation and required references leave no safe summary budget.',
+        );
+      if (attempt === 0) plan.onGenerationStart?.(targetTokens);
       // The visible-text target tightens once; the reasoning/generation limit is
       // left to the shared request budget. Never truncate a completed response.
       const textTarget = Math.max(1, Math.floor((targetTokens - footerTokens) / (attempt + 1)));
@@ -335,7 +332,11 @@ export function createContextCompaction(options: ContextCompactionOptions) {
       afterTokens = await measure(candidate(plan.branch, plan.firstKeptEntryId, summary));
       abortIfNeeded(plan.signal);
       assertUnchanged(plan.branch, plan.getCurrentBranch);
-      if (afterTokens <= maxInputTokens && afterTokens <= plan.retainedTokens + targetTokens) {
+      const currentMaxInputTokens = getMaxInputTokens();
+      if (
+        afterTokens <= Math.min(maxInputTokens, currentMaxInputTokens) &&
+        afterTokens <= plan.retainedTokens + targetTokens
+      ) {
         return {
           summary,
           firstKeptEntryId: plan.firstKeptEntryId,
@@ -351,7 +352,7 @@ export function createContextCompaction(options: ContextCompactionOptions) {
               afterTokens,
               retainedTokens: plan.retainedTokens,
               targetTokens,
-              maxInputTokens,
+              maxInputTokens: Math.min(maxInputTokens, currentMaxInputTokens),
               attempts: attempt + 1,
             },
           },
@@ -446,6 +447,7 @@ export function createContextCompaction(options: ContextCompactionOptions) {
       abortIfNeeded(options.signal);
       assertUnchanged(branch, getCurrentBranch);
       const summaryTokens = Math.max(0, beforeTokens - retainedTokens);
+      const maxInputTokens = getMaxInputTokens();
       if (beforeTokens <= maxInputTokens && summaryTokens <= maxInputTokens / 4) return false;
       if (
         beforeTokens > maxInputTokens &&

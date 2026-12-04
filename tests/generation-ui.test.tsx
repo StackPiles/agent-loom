@@ -657,6 +657,49 @@ test('model discovery and live capacity are available while connection saves req
   assert.equal(toggle('Allow simultaneous responses in this room').disabled, true);
 });
 
+test('fully paused work can save advanced inference settings; a live room or lost connection blocks the draft', async () => {
+  const data = fixture();
+  data.rooms[0].paused = true;
+  data.tasks = [job('parked', 'bot_aster', 'waiting_model')];
+  data.queue = {
+    active: 0,
+    waiting: 1,
+    waitingTasks: [{ taskId: 'parked', reason: 'paused' }],
+  };
+  await mount(() => <SettingsPage />, data);
+  await choose(select('Context window'), '65536');
+  await choose(select('Max output tokens'), '8192');
+  await choose(select('Reasoning mode'), 'openai');
+  await choose(select('Reasoning effort'), 'ultra');
+  await input(field('First response timeout (seconds)'), '2345');
+  await input(field('Output idle timeout (seconds)'), '79');
+  assert.equal(button('Save changes').disabled, false);
+  const draining = structuredClone(data);
+  draining.queue.waitingTasks = [];
+  const mixed = structuredClone(data);
+  mixed.tasks.push({ ...job('other-room'), roomId: 'room_b' });
+  for (const next of [draining, mixed]) {
+    await rerenderSettings(next);
+    assert.equal(button('Save changes').disabled, true);
+    await save();
+    assert.equal(mutations.length, 0);
+  }
+  await rerenderSettings(data, { connected: false });
+  assert.equal(button('Save changes').disabled, true);
+  await save();
+  assert.equal(mutations.length, 0);
+  await rerenderSettings(data, { connected: true });
+  assert.equal(button('Save changes').disabled, false);
+  const saved = await save();
+  assert.equal(saved.body.model.contextWindow, 65536);
+  assert.equal(saved.body.model.maxOutputTokens, 8192);
+  assert.equal(saved.body.model.reasoningMode, 'openai');
+  assert.equal(saved.body.model.reasoningEffort, 'ultra');
+  assert.equal(saved.body.model.responseTimeoutSeconds, 2345);
+  assert.equal(saved.body.model.idleTimeoutSeconds, 79);
+  assert.equal(data.rooms[0].paused, true);
+});
+
 test('fully paused work can edit the complete image configuration before explicitly saving', async () => {
   const data = fixture();
   data.rooms[0].paused = true;

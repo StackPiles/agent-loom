@@ -29,7 +29,11 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import type { ModelSettings, Task } from '../../shared/types.js';
-import { modelConnectionChanged, modelImageInputEnabled } from '../../shared/model-settings.js';
+import {
+  modelConnectionChanged,
+  modelImageInputEnabled,
+  modelTuningChanged,
+} from '../../shared/model-settings.js';
 import { imageInputLimits } from '../../shared/image-inputs.js';
 import { autonomousWakeupPolicy } from '../../shared/work.js';
 import {
@@ -796,15 +800,13 @@ export function createRuntime(host: RuntimeHost): Runtime {
         });
         // Server mode preserves the endpoint's own defaults and still displays
         // clear-text reasoning it returns. Effort is sent only after explicit opt-in.
-        const {
-          enabled: openAIReasoning,
-          thinkingLevel,
-          thinkingLevelMap,
-        } = reasoningConfiguration(settings.model);
-        const registerModel = ({
-          baseUrl,
-          modelId,
-        }: Pick<ModelSettings, 'baseUrl' | 'modelId'>) => {
+        const { thinkingLevel } = reasoningConfiguration(settings.model);
+        const registerModel = (configuration: ModelSettings) => {
+          const { baseUrl, modelId, contextWindow, maxOutputTokens } = configuration;
+          const {
+            enabled: openAIReasoning,
+            thinkingLevelMap,
+          } = reasoningConfiguration(configuration);
           const url = new URL(baseUrl);
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
             throw new Error(
@@ -823,8 +825,8 @@ export function createRuntime(host: RuntimeHost): Runtime {
                 input: modelImageInputEnabled(settings) ? ['text', 'image'] : ['text'],
                 reasoning: openAIReasoning,
                 ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-                contextWindow: settings.model.contextWindow,
-                maxTokens: settings.model.maxOutputTokens,
+                contextWindow,
+                maxTokens: maxOutputTokens,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                 compat: {
                   supportsStore: false,
@@ -848,23 +850,35 @@ export function createRuntime(host: RuntimeHost): Runtime {
         await modelRuntime.setRuntimeApiKey('loom-local', LOCAL_MODEL_KEY_PLACEHOLDER);
         const readModel = () => {
           const { model: saved } = host.getSettings?.() ?? host.getSnapshot().settings;
-          if (modelConnectionChanged(settings.model, saved)) {
+          if (
+            modelConnectionChanged(settings.model, saved) ||
+            modelTuningChanged(settings.model, saved)
+          ) {
             model = registerModel(saved);
-            settings.model.baseUrl = saved.baseUrl;
-            settings.model.modelId = saved.modelId;
-            // Keep Pi's next turn and overflow checks on the same model. Updating
-            // the live selection leaves any in-progress compaction branch intact.
-            if (job.session) job.session.agent.state.model = model;
+            settings.model = { ...saved };
+            // Keep Pi's next turn, overflow checks and reasoning on the same
+            // settings without replacing the session or its completed tool results.
+            if (job.session) {
+              job.session.agent.state.model = model;
+              job.session.agent.state.thinkingLevel =
+                reasoningConfiguration(saved).thinkingLevel;
+            }
           }
           return model;
         };
         // A custom output ceiling can approach the whole window. It is not a
         // promise to reserve that much on every turn: retain input room for
         // compaction while the send-time budget can still allow larger answers.
-        const compactionInputTokens = maxModelInputTokens(
-          settings.model.contextWindow,
-          Math.min(settings.model.maxOutputTokens, Math.floor(settings.model.contextWindow / 2)),
-        );
+        const compactionInputTokens = () =>
+          maxModelInputTokens(
+            settings.model.contextWindow,
+            Math.min(settings.model.maxOutputTokens, Math.floor(settings.model.contextWindow / 2)),
+          );
+        const compactionSettings = () => ({
+          enabled: true,
+          reserveTokens: settings.model.contextWindow - compactionInputTokens(),
+          keepRecentTokens: Math.min(6_000, Math.floor(compactionInputTokens() / 4)),
+        });
         let compactor: ReturnType<typeof createContextCompaction> | undefined;
         let previewInput: Message[] = [];
         let compactionActivityId: string | undefined;
@@ -1031,7 +1045,9 @@ export function createRuntime(host: RuntimeHost): Runtime {
           get model() {
             return model;
           },
-          maxInputTokens: compactionInputTokens,
+          get maxInputTokens() {
+            return compactionInputTokens();
+          },
           measure: (transcript) => estimateContextTokens(transcript).tokens,
           prepareMeasurement: (transcript, branch) =>
             prepareReasoningContext(reasoningBudgetModel(), transcript, {
@@ -1043,7 +1059,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
               branch,
             });
             return {
-              skip: prepared.corrected && prepared.estimatedInputTokens <= compactionInputTokens,
+              skip: prepared.corrected && prepared.estimatedInputTokens <= compactionInputTokens(),
             };
           },
           stream: (selected, transcript, options) =>
@@ -1071,7 +1087,9 @@ export function createRuntime(host: RuntimeHost): Runtime {
             ).transcript;
           },
           getCurrentBranch: () => sessionManager.getBranch(),
-          thinkingLevel,
+          get thinkingLevel() {
+            return reasoningConfiguration(settings.model).thinkingLevel;
+          },
           signal: controller.signal,
           onStart: () => {
             compactionActivityId = host.addActivity({
@@ -1246,6 +1264,24 @@ export function createRuntime(host: RuntimeHost): Runtime {
           systemPrompt(context) + autonomousWorkRules(context),
           [compactionExtension],
         );
+        const settingsManager = SettingsManager.inMemory({
+          cacheWarming: 'off',
+          defaultProjectTrust: 'never',
+          transport: 'sse',
+          enableInstallTelemetry: false,
+          compaction: compactionSettings(),
+          retry: {
+            enabled: false,
+            maxRetries: 0,
+            provider: { maxRetries: 0, timeoutMs: MODEL_PROVIDER_TIMEOUT_MS },
+          },
+          // The gated stream adapter owns response/idle timers and its own
+          // HTTP transport; no five-minute SDK clock runs while queued.
+          httpIdleTimeoutMs: MODEL_PROVIDER_TIMEOUT_MS,
+        });
+        // Pi consults this public accessor for its threshold and compaction
+        // preparation. Keep it consistent with the live send-time budget.
+        settingsManager.getCompactionSettings = compactionSettings;
         const { session } = await createAgentSession({
           cwd: settings.workspacePath,
           agentDir,
@@ -1257,34 +1293,21 @@ export function createRuntime(host: RuntimeHost): Runtime {
           customTools: registry.internalDefinitions,
           resourceLoader,
           sessionManager,
-          settingsManager: SettingsManager.inMemory({
-            cacheWarming: 'off',
-            defaultProjectTrust: 'never',
-            transport: 'sse',
-            enableInstallTelemetry: false,
-            compaction: {
-              enabled: true,
-              // Match the send-time output allowance and proportional margin.
-              reserveTokens: settings.model.contextWindow - compactionInputTokens,
-              keepRecentTokens: Math.min(6_000, Math.floor(compactionInputTokens / 4)),
-            },
-            retry: {
-              enabled: false,
-              maxRetries: 0,
-              provider: { maxRetries: 0, timeoutMs: MODEL_PROVIDER_TIMEOUT_MS },
-            },
-            // The gated stream adapter owns response/idle timers and its own
-            // HTTP transport; no five-minute SDK clock runs while queued.
-            httpIdleTimeoutMs: MODEL_PROVIDER_TIMEOUT_MS,
-          }),
+          settingsManager,
         });
         job.session = session;
         taskInputs.restore(session);
         session.agent.toolExecution = 'sequential';
         const prepareNextTurn = session.agent.prepareNextTurnWithContext;
-        session.agent.prepareNextTurnWithContext = async (turn) => {
+        session.agent.prepareNextTurnWithContext = async (turn, signal) => {
+          await context.waitForRoom?.(controller.signal);
           readModel();
-          return prepareNextTurn?.(turn);
+          const next = await prepareNextTurn?.(turn, signal);
+          return {
+            ...next,
+            model: readModel(),
+            thinkingLevel: reasoningConfiguration(settings.model).thinkingLevel,
+          };
         };
         const finishTurn = session.agent.finishTurn;
         session.agent.finishTurn = async (turn, signal) => {
@@ -1878,9 +1901,18 @@ function installInferenceGate(
           throwIfAborted(signal);
           assertContextReady(conversation);
           host.assertWorkTask?.(task.id, true);
-          // The request may have been prepared before the room paused. Read the
-          // saved connection and its key together after capacity admits this turn.
+          // A prepared request may predate a pause and a settings save. Read
+          // the latest model configuration and key after capacity admission.
           model = readModel();
+          if (!correctionPending) {
+            requestedMaxTokens = Math.min(
+              settings.model.maxOutputTokens,
+              options?.maxTokens === preparedModel.maxTokens
+                ? settings.model.maxOutputTokens
+                : (options?.maxTokens ?? settings.model.maxOutputTokens),
+            );
+          }
+          const { thinkingLevel } = reasoningConfiguration(settings.model);
           const modelApiKey = host.getSecrets().modelApiKey;
           refreshImagePreferences(context);
           const imageInputEnabled = modelImageInputEnabled(settings);
@@ -1958,6 +1990,7 @@ function installInferenceGate(
                 apiKey: modelApiKey || LOCAL_MODEL_KEY_PLACEHOLDER,
                 maxTokens: budget.maxTokens,
                 temperature: settings.model.temperature,
+                reasoning: thinkingLevel === 'off' ? undefined : thinkingLevel,
                 onPayload: async (payload, selected) => {
                   const transformed = await options?.onPayload?.(payload, selected);
                   const body = (transformed ?? payload) as {
