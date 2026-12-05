@@ -97,6 +97,21 @@ interface RequestRecord {
   complete(): void;
 }
 
+function configureSessionMemory(t: TestContext, maxLoaded: number): void {
+  const previous = {
+    LOOM_SESSION_MAX_LOADED: process.env.LOOM_SESSION_MAX_LOADED,
+    LOOM_SESSION_MEMORY_MB: process.env.LOOM_SESSION_MEMORY_MB,
+  };
+  process.env.LOOM_SESSION_MAX_LOADED = String(maxLoaded);
+  process.env.LOOM_SESSION_MEMORY_MB = '1536';
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
 async function fixture(t: TestContext, capacity = 1) {
   const directory = await mkdtemp(join(tmpdir(), 'loom-concurrency-'));
   const requests: RequestRecord[] = [];
@@ -199,6 +214,63 @@ async function fixture(t: TestContext, capacity = 1) {
   };
 }
 
+test('inference capacity reads the current settings without collecting the full state', async (t) => {
+  const f = await fixture(t);
+  f.store.put('settings', {
+    ...f.store.settings(),
+    id: 'main',
+    inference: { maxConcurrentRequests: 11 },
+  });
+  const readSnapshot = t.mock.method(f.controller, 'getSnapshot');
+  const runtime = f.controller.runtime!;
+
+  runtime.configureInference!();
+
+  assert.equal(readSnapshot.mock.callCount(), 0);
+  assert.equal(runtime.queueState().capacity, 11);
+});
+
+test(
+  'fourteen loaded conversations allow eleven streaming requests and admit waiters as capacity frees',
+  { timeout: 35_000 },
+  async (t) => {
+    configureSessionMemory(t, 14);
+    const f = await fixture(t, 11);
+    const runtime = f.controller.runtime!;
+    const markers = Array.from(
+      { length: 15 },
+      (_, index) => `PAR_CAPACITY_${String.fromCharCode(65 + index)}`,
+    );
+    const rooms = await Promise.all(
+      markers.map((_, index) => f.room(`Capacity room ${index + 1}`)),
+    );
+    const start = (index: number) => f.start(rooms[index].id, markers[index]);
+    const generating = markers.slice(0, 11).map((_, index) => start(index));
+    await until(() => f.getActive() === 11, 'eleven concurrent model requests');
+
+    const inferenceWaiters = [start(11), start(12), start(13)];
+    await until(() => runtime.queueState().modelWaiting === 3, 'three inference waiters');
+    const memoryWaiter = start(14);
+    await until(
+      () =>
+        runtime
+          .queueState()
+          .waitingTasks?.some(
+            ({ taskId, reason }) => taskId === memoryWaiter.id && reason === 'memory',
+          ) === true,
+      'fifteenth conversation waits for memory admission',
+    );
+    assert.equal(f.requests.length, 11);
+
+    for (const request of f.requests.slice()) request.complete();
+    await until(() => f.requests.length === markers.length, 'all four waiters reach the provider');
+    for (const request of f.requests) request.complete();
+    await Promise.all([...generating, ...inferenceWaiters, memoryWaiter].map(f.waitDone));
+    assert.equal(f.getMaximum(), 11);
+    assert.equal(runtime.queueState().waiting, 0);
+  },
+);
+
 test('queued user, scheduled and learning work all receive fair turns in the real runtime', async (t) => {
   const f = await fixture(t);
   const rooms = await Promise.all(
@@ -246,18 +318,7 @@ test(
   { timeout: 35_000 },
   async (t) => {
     // This fixture saturates task workers independently of session admission.
-    const memoryEnvironment = {
-      LOOM_SESSION_MAX_LOADED: process.env.LOOM_SESSION_MAX_LOADED,
-      LOOM_SESSION_MEMORY_MB: process.env.LOOM_SESSION_MEMORY_MB,
-    };
-    process.env.LOOM_SESSION_MAX_LOADED = '32';
-    process.env.LOOM_SESSION_MEMORY_MB = '1536';
-    t.after(() => {
-      for (const [name, value] of Object.entries(memoryEnvironment)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    });
+    configureSessionMemory(t, 32);
     const f = await fixture(t);
     const activeRoom = await f.room('Issued request');
     const active = f.start(activeRoom.id, 'PAR_ISSUED');

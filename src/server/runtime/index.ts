@@ -242,7 +242,8 @@ export function createRuntime(host: RuntimeHost): Runtime {
   };
 
   const configureInference = (): void => {
-    gate.setCapacity(host.getSnapshot().settings.inference?.maxConcurrentRequests ?? 1);
+    const settings = host.getSettings?.() ?? host.getSnapshot().settings;
+    gate.setCapacity(settings.inference?.maxConcurrentRequests ?? 1);
   };
   const unrepresentedMemoryWaiters = (): string[] => {
     const represented = new Set([
