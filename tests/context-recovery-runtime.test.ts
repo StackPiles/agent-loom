@@ -8,7 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { createApp } from '../src/server/app.js';
 import type { OperationRecord } from '../src/server/runtime/contract.js';
-import type { Message, Task, TaskInput, TaskInputResult } from '../src/shared/types.js';
+import type { Message, Room, Task, TaskInput, TaskInputResult } from '../src/shared/types.js';
+import { DEFAULT_AUTONOMOUS_WAKEUP_POLICY, type WorkItem } from '../src/shared/work.js';
 
 const CONTEXT_WINDOW = 262_144;
 const FINISHED = new Set(['completed', 'failed', 'cancelled']);
@@ -290,6 +291,74 @@ test('correcting a post-tool context 400 preserves the tool result and executes 
     .filter((operation) => operation.taskId === task.id && operation.toolName === 'run_command');
   assert.equal(operations.length, 1);
   assert.equal(operations[0].status, 'completed');
+});
+
+test('a temporary HTTP failure resumes the real task and preserves its completed tool receipt', async (t) => {
+  const f = await fixture(t);
+  f.store.patch<Room>('rooms', 'room_lounge', {
+    autonomousWakeups: { ...DEFAULT_AUTONOMOUS_WAKEUP_POLICY, mode: 'self' },
+  });
+  const task = f.start();
+  const { work } = f.controller.manageWakeup(task.id, {
+    operation: 'upsert',
+    key: 'later-review',
+    name: 'Review',
+    purpose: 'Finish the requested review.',
+    reason: 'A second review is due later.',
+    prompt: 'Continue the review.',
+    schedule: {
+      type: 'once',
+      dateTime: '2099-06-15T09:00',
+      timeZone: 'UTC',
+      missedRunPolicy: 'run_once',
+    },
+    checkpoint: {
+      summary: 'The review has started.',
+      completed: '',
+      nextStep: 'Finish the review.',
+      references: [],
+      doneWhen: 'The review is reported.',
+      uncertainActions: [],
+    },
+  });
+  const args = {
+    command: `node -e "require('node:fs').appendFileSync('effect-count.txt', 'effect\\n')"`,
+  };
+  const first = await f.request(task, 0);
+  first.tool('run_command', args);
+  const afterTool = await f.request(task, 1);
+  const receipt = afterTool.payload.messages.find((entry) => entry.role === 'tool');
+  assert.ok(receipt?.tool_call_id);
+  afterTool.reject(503, { error: { message: 'Temporary unavailability' } });
+  const failed = await f.finished(task);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error!, /503/);
+  assert.equal(failed.retryableModelFailure, true);
+  assert.equal(f.store.get<WorkItem>('workItems', work.id)?.status, 'blocked');
+
+  f.store.patch<Task>('tasks', task.id, { updatedAt: new Date(Date.now() - 60_000).toISOString() });
+  f.scheduler.start();
+  const retried = await f.request(task, 2);
+  assert.ok(retried.payload.messages.some((entry) => entry.tool_call_id === receipt.tool_call_id));
+  retried.tool('run_command', args);
+  const afterReceipt = await f.request(task, 3);
+  assert.ok(
+    afterReceipt.payload.messages.some((entry) =>
+      JSON.stringify(entry).includes('already completed'),
+    ),
+  );
+  afterReceipt.complete();
+  const completed = await f.finished(task);
+  await f.scheduler.stop();
+  assert.equal(completed.status, 'completed', completed.error);
+  assert.equal(completed.automaticRetryAttempts, 1);
+  assert.equal(completed.workId, work.id);
+  assert.equal(f.store.get<WorkItem>('workItems', work.id)?.status, 'active');
+  assert.deepEqual(
+    f.store.list<Task>('tasks').map((entry) => entry.id),
+    [task.id],
+  );
+  assert.equal(await readFile(join(f.workspace, 'effect-count.txt'), 'utf8'), 'effect\n');
 });
 
 test('an owner instruction arriving during a context 400 replaces the stale retry and stays pending until accepted', async (t) => {

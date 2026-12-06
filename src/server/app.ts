@@ -127,7 +127,7 @@ export async function createApp(options: AppOptions) {
       notify: controller.notify,
       changed: controller.changed,
       mail,
-      tickWork: () => controller.work.tick(),
+      tickWork: () => controller.tickWork(),
     });
     startupCleanup.push(() => scheduler.stop());
     const roomDeletions = new RoomDeletionService(store, controller, scheduler);

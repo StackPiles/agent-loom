@@ -93,6 +93,10 @@ async function fixture(t: TestContext, enabled = true) {
       await running.app.ready();
       return running;
     },
+    async tick(instance = f) {
+      instance.scheduler.start();
+      await instance.scheduler.stop();
+    },
     advance(time: number) {
       t.mock.timers.setTime(time);
     },
@@ -440,6 +444,122 @@ test('an admission failure after persistence rolls back both task and reservatio
   f.controller.work.tick();
   assert.equal(f.tasks().length, 2);
   assert.equal(f.wake(wakeup.id).status, 'dispatched');
+});
+
+test('an existing blocked work retries the same task twice with backoff across restart', async (t) => {
+  const f = await fixture(t);
+  const { source, work, wakeup } = f.schedule();
+  const timeout =
+    'The model stopped producing output for 60 seconds. The partial response is preserved.';
+  await Promise.resolve();
+  f.controller.updateTask(source.id, { status: 'failed', error: timeout });
+  assert.equal(f.work(work.id).status, 'blocked');
+
+  const reopened = await f.restart();
+  const savedTask = () => reopened.store.get<Task>('tasks', source.id)!;
+  const savedWork = () => reopened.store.get<WorkItem>('workItems', work.id)!;
+  f.advance(initial + 59_999);
+  await f.tick(reopened);
+  assert.equal(savedTask().status, 'failed');
+  assert.equal(savedWork().status, 'blocked');
+
+  f.advance(initial + 60_000);
+  await f.tick(reopened);
+  assert.equal(savedTask().status, 'queued');
+  assert.equal(savedTask().automaticRetryAttempts, 1);
+  assert.equal(savedTask().id, source.id);
+  assert.equal(savedTask().workRunId, source.rootTaskId);
+  assert.equal(savedWork().status, 'active');
+  assert.equal(savedWork().reviewedAt, undefined);
+  assert.equal(reopened.store.get<Wakeup>('wakeups', wakeup.id)?.status, 'scheduled');
+
+  reopened.controller.updateTask(source.id, {
+    status: 'failed',
+    error: 'The model server or its gateway returned HTTP 503 after 0.1 seconds.',
+  });
+  f.advance(initial + 239_999);
+  await f.tick(reopened);
+  assert.equal(savedTask().status, 'failed');
+  f.advance(initial + 240_000);
+  await f.tick(reopened);
+  assert.equal(savedTask().automaticRetryAttempts, 2);
+  assert.equal(savedWork().status, 'active');
+
+  reopened.controller.updateTask(source.id, { status: 'failed', error: timeout });
+  f.advance(due + 600_000);
+  await f.tick(reopened);
+  assert.equal(savedTask().status, 'failed');
+  assert.equal(savedWork().status, 'blocked');
+  assert.equal(reopened.store.get<Wakeup>('wakeups', wakeup.id)?.status, 'scheduled');
+  assert.deepEqual(f.started, [source.id, source.id, source.id]);
+});
+
+test('restart resumes the interrupted teammates and their work together', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  const teammate = f.task({ parentTaskId: source.id, botId: 'bot_nova' });
+  await Promise.resolve();
+  for (const task of [source, teammate])
+    f.controller.updateTask(task.id, { status: 'running', startedAt: new Date().toISOString() });
+
+  const reopened = await f.restart();
+  const read = (id: string) => reopened.store.get<Task>('tasks', id)!;
+  const savedWork = () => reopened.store.get<WorkItem>('workItems', work.id)!;
+  assert.equal(read(source.id).status, 'interrupted');
+  assert.equal(read(teammate.id).status, 'interrupted');
+
+  f.advance(initial + 60_000);
+  // Validate the second teammate inside the same transaction as the first.
+  reopened.store.patch<Bot>('bots', teammate.botId, { enabled: false });
+  await f.tick(reopened);
+  assert.equal(savedWork().status, 'blocked');
+  assert.equal(read(source.id).status, 'interrupted');
+  assert.equal(read(source.id).automaticRetryAttempts, undefined);
+  assert.equal(read(teammate.id).status, 'interrupted');
+
+  reopened.store.patch<Bot>('bots', teammate.botId, { enabled: true });
+  await f.tick(reopened);
+  assert.equal(savedWork().status, 'active');
+  assert.equal(read(source.id).automaticRetryAttempts, 1);
+  assert.equal(read(teammate.id).automaticRetryAttempts, 1);
+  assert.equal(read(teammate.id).parentTaskId, source.id);
+  assert.equal(read(teammate.id).workRunId, source.rootTaskId);
+  assert.deepEqual(f.started.slice(0, 2), [source.id, teammate.id]);
+  assert.deepEqual(f.started.slice(2).sort(), [source.id, teammate.id].sort());
+});
+
+test('automatic task recovery honors stops, uncertain operations and permanent errors', async (t) => {
+  const f = await fixture(t);
+  const stopped = f.schedule();
+  const manual = f.schedule();
+  const uncertain = f.schedule();
+  const permanent = f.schedule();
+  const transient = 'Connection error.';
+
+  await f.controller.stop(stopped.source.id);
+  f.controller.updateTask(manual.source.id, { status: 'failed', error: transient });
+  await f.controller.work.changeStatus(manual.work.id, 'paused');
+  const sender = f.task({ parentTaskId: uncertain.source.id, botId: 'bot_nova' });
+  f.controller.saveOperation({
+    key: 'incomplete-submit',
+    taskId: sender.id,
+    toolName: 'browser_use',
+    args: { operation: 'click' },
+    status: 'started',
+    updatedAt: new Date().toISOString(),
+  });
+  f.controller.updateTask(sender.id, { status: 'completed' });
+  f.controller.updateTask(uncertain.source.id, { status: 'failed', error: transient });
+  f.controller.updateTask(permanent.source.id, { status: 'failed', error: '401 Unauthorized' });
+
+  f.advance(initial + 60_000);
+  await f.tick();
+  assert.equal(f.work(stopped.work.id).status, 'blocked');
+  assert.equal(f.work(manual.work.id).status, 'paused');
+  assert.equal(f.work(uncertain.work.id).status, 'blocked');
+  assert.equal(f.work(permanent.work.id).status, 'blocked');
+  for (const { source } of [stopped, manual, uncertain, permanent])
+    assert.equal(f.store.get<Task>('tasks', source.id)?.automaticRetryAttempts, undefined);
 });
 
 test('owner pause stops associated tasks, holds reservations, and resumes only after explicit review', async (t) => {

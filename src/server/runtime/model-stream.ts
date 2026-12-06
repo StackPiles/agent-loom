@@ -45,18 +45,36 @@ const TIMEOUT_CODES = [
   'ETIMEDOUT',
   'ESOCKETTIMEDOUT',
 ] as const;
-type TimeoutCode = (typeof TIMEOUT_CODES)[number];
-type RequestTimeoutDiagnostic =
-  { code: TimeoutCode; elapsedMs: number } | { status: 408 | 504; elapsedMs: number };
+const CONNECTION_CODES = [
+  'UND_ERR_SOCKET',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+] as const;
+const TEMPORARY_HTTP_STATUSES = [408, 429, 500, 502, 503, 504] as const;
+type TransportCode = (typeof TIMEOUT_CODES)[number] | (typeof CONNECTION_CODES)[number];
+type RequestFailureDiagnostic =
+  | { code: TransportCode; elapsedMs: number }
+  | { status: (typeof TEMPORARY_HTTP_STATUSES)[number]; elapsedMs: number };
 
-function timeoutCode(error: unknown): TimeoutCode | undefined {
+const retryableModelFailures = new WeakSet<AssistantMessage>();
+
+export function isRetryableModelFailure(message: AssistantMessage): boolean {
+  return retryableModelFailures.has(message);
+}
+
+function transportFailureCode(error: unknown): TransportCode | undefined {
   // SDKs wrap transport errors in causes. Retain only known codes, never the
   // message, URL, headers, credentials or arbitrary properties of those errors.
   let current = error;
   for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
     try {
       const { code, cause } = current as { code?: unknown; cause?: unknown };
-      if (TIMEOUT_CODES.some((candidate) => candidate === code)) return code as TimeoutCode;
+      if ([...TIMEOUT_CODES, ...CONNECTION_CODES].some((candidate) => candidate === code))
+        return code as TransportCode;
       current = cause;
     } catch {
       return undefined;
@@ -66,13 +84,17 @@ function timeoutCode(error: unknown): TimeoutCode | undefined {
 }
 
 function requestTimeoutMessage(
-  diagnostic: RequestTimeoutDiagnostic | undefined,
+  diagnostic: RequestFailureDiagnostic | undefined,
   original: string,
   elapsedMs: number,
 ): string | undefined {
   const seconds = ((diagnostic?.elapsedMs ?? elapsedMs) / 1_000).toFixed(1);
   const noRetry = 'This request was not retried automatically.';
-  if (diagnostic && 'status' in diagnostic)
+  if (
+    diagnostic &&
+    'status' in diagnostic &&
+    (diagnostic.status === 408 || diagnostic.status === 504)
+  )
     return `The model server or its gateway returned HTTP ${diagnostic.status} after ${seconds} seconds. Check the inference server and gateway logs, capacity, and their timeout settings. ${noRetry}`;
   if (diagnostic && 'code' in diagnostic) {
     const detail = `after ${seconds} seconds (${diagnostic.code}).`;
@@ -83,7 +105,8 @@ function requestTimeoutMessage(
         return `The model server response headers timed out ${detail} Check the inference server and gateway logs and their timeout settings. ${noRetry}`;
       case 'UND_ERR_BODY_TIMEOUT':
         return `The model response stream timed out ${detail} The partial response is preserved. Check the inference server and network/proxy logs for a stalled or interrupted stream. ${noRetry}`;
-      default:
+      case 'ETIMEDOUT':
+      case 'ESOCKETTIMEDOUT':
         return `The model transport reported a timeout ${detail} The failing connection stage was not reported. Check the inference server and network/proxy logs. ${noRetry}`;
     }
   }
@@ -268,12 +291,12 @@ export function streamWithModelTimeouts(
     let dispatcher: EnvHttpProxyAgent | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timeoutMessage: string | undefined;
-    let diagnostic: RequestTimeoutDiagnostic | undefined;
+    let diagnostic: RequestFailureDiagnostic | undefined;
     let generationStarted = false;
     const startedAt = performance.now();
     const elapsed = () => Math.max(0, performance.now() - startedAt);
     const recordTransportFailure = (error: unknown) => {
-      const code = timeoutCode(error);
+      const code = transportFailureCode(error);
       if (code && !diagnostic) diagnostic = { code, elapsedMs: elapsed() };
     };
     let partial: AssistantMessage | undefined;
@@ -326,8 +349,8 @@ export function streamWithModelTimeouts(
             dispatcher,
           } as RequestInit);
           observer?.onResponse?.({ status: response.status });
-          if (response.status === 408 || response.status === 504)
-            diagnostic ??= { status: response.status, elapsedMs: elapsed() };
+          const status = TEMPORARY_HTTP_STATUSES.find((value) => value === response.status);
+          if (status !== undefined) diagnostic ??= { status, elapsedMs: elapsed() };
           return observeResponseBody(response, recordTransportFailure, observer);
         } catch (error) {
           recordTransportFailure(error);
@@ -403,6 +426,12 @@ export function streamWithModelTimeouts(
       await dispatcher?.destroy().catch(() => {});
     }
     if (terminal) {
+      if (
+        terminal.type === 'error' &&
+        terminal.reason === 'error' &&
+        (timeoutMessage || diagnostic)
+      )
+        retryableModelFailures.add(terminal.error);
       stream.push(terminal);
       stream.end(terminal.type === 'done' ? terminal.message : terminal.error);
     }

@@ -26,6 +26,7 @@ import type { NewTask, OperationRecord } from './runtime/contract.js';
 import { id, now, type Store } from './store.js';
 import type { CapturedScheduling } from './scheduling.js';
 import { summarizeWakeups } from './work-listing.js';
+import { workTaskFailure } from './work-task-recovery.js';
 
 const ACTIVE = new Set<Task['status']>([
   'queued',
@@ -1115,8 +1116,7 @@ export class WorkService {
     return updated;
   }
 
-  resume(workId: string, checkpoint?: WorkCheckpoint): WorkItem {
-    let work = required<WorkItem>(this.store, 'workItems', workId);
+  private assertResumable(work: WorkItem): void {
     const room = this.room(work.roomId);
     if (!['paused', 'blocked'].includes(work.status))
       problem('Only paused or blocked work can be resumed.');
@@ -1150,6 +1150,19 @@ export class WorkService {
           `Reservation ${wake.id} conflicts with the room’s self-only wake-up policy. Cancel it or allow teammate wake-ups before resuming this work.`,
         );
     }
+  }
+
+  /** The caller atomically queues the affected tasks in the same transaction. */
+  activateForAutomaticRetry(work: WorkItem): void {
+    this.assertResumable(work);
+    if (work.status !== 'blocked' || work.checkpoint.uncertainActions.length)
+      problem('This work needs explicit review before it can resume.');
+    this.patchWork(work, { status: 'active', lastError: undefined });
+  }
+
+  resume(workId: string, checkpoint?: WorkCheckpoint): WorkItem {
+    const work = required<WorkItem>(this.store, 'workItems', workId);
+    this.assertResumable(work);
     const reviewedCheckpoint = checkpoint
       ? preservePendingChecks(workCheckpointSchema.parse(checkpoint), work.checkpoint)
       : work.checkpoint;
@@ -1213,7 +1226,7 @@ export class WorkService {
       return;
     this.patchWork(work, {
       status: 'blocked',
-      lastError: `Task ${task.id} ${task.status}. Review its results and resume explicitly before continuing.`,
+      lastError: workTaskFailure(task),
     });
   }
 
