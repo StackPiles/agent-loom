@@ -71,6 +71,7 @@ export interface SchedulerOptions {
   notify: RuntimeHost['notify'];
   changed: () => void;
   tickWork?: () => void;
+  waitingForContext?: (roomId: string, botId: string) => boolean;
   mail?: Pick<MailService, 'get' | 'poll'>;
 }
 
@@ -145,7 +146,8 @@ export function createScheduler(
   const isRoomPaused = (automation: Automation): boolean =>
     stoppedRooms.has(automation.roomId) ||
     store.get<Room>('rooms', automation.roomId)?.paused === true ||
-    Boolean(store.get<Room>('rooms', automation.roomId)?.deletion);
+    Boolean(store.get<Room>('rooms', automation.roomId)?.deletion) ||
+    Boolean(options.waitingForContext?.(automation.roomId, automation.botId));
   const intervalMs = (automation: Automation): number => {
     const value = Number(automation.intervalMinutes);
     return Math.max(1, Math.min(525_600, Number.isFinite(value) ? Math.trunc(value) : 15)) * 60_000;
@@ -604,7 +606,11 @@ export function createScheduler(
     if (isRoomPaused(automation)) {
       if (scheduled) return;
       throw Object.assign(
-        new Error('This room is paused. Resume it before running an automation.'),
+        new Error(
+          options.waitingForContext?.(automation.roomId, automation.botId)
+            ? 'This conversation is waiting for space before the automation can run.'
+            : 'This room is paused. Resume it before running an automation.',
+        ),
         {
           statusCode: 409,
           code: 'room_paused',

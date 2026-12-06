@@ -11,7 +11,10 @@ function reviewedAfter(reviewedAt: string | undefined, updatedAt: string): boole
   return Number.isFinite(review) && Number.isFinite(operation) && review >= operation;
 }
 
-export function operationNeedsReview(operation: OperationRecord, work: WorkItem): boolean {
+export function operationNeedsReview(
+  operation: OperationRecord,
+  work: Pick<WorkItem, 'reviewedAt'>,
+): boolean {
   // A started effect may still finish, even after the owner reviewed earlier
   // results. A general work review cannot acknowledge an unknown mail delivery.
   if (operation.status === 'started') return true;

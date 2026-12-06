@@ -579,6 +579,32 @@ test('ordinary compaction validates before persistence and preserves boundary, s
   control.throwIfFailed();
 });
 
+test('a large source is summarized in batches and only the merged candidate is returned', async () => {
+  const f = fixture();
+  const provider = streamFixture([answer('Merged checkpoint with completed receipt op-17.')]);
+  const event = f.event();
+  event.preparation.messagesToSummarize = Array.from({ length: 4 }, (_, index) => ({
+    role: 'user' as const,
+    content: `Segment ${index}: ` + 'Historical evidence. '.repeat(360),
+    timestamp: index + 1,
+  }));
+  const before = structuredClone(f.manager.getBranch());
+  const control = createContextCompaction({
+    model: { ...model, contextWindow: 8_192, maxTokens: 1_024 },
+    maxInputTokens: 5_000,
+    measure,
+    stream: provider.stream,
+  });
+  const result = await control.beforeCompact(event);
+  assert.ok(result.compaction);
+  assert.ok(provider.calls.length > 1);
+  const lastPrompt = JSON.stringify(provider.calls.at(-1)!.context.messages);
+  assert.match(lastPrompt, /previous-summary/);
+  assert.match(lastPrompt, /Merged checkpoint with completed receipt op-17/);
+  assert.match(result.compaction.summary, /Receipt|receipt op-17/);
+  assert.deepEqual(f.manager.getBranch(), before);
+});
+
 test('one complete oversized response can be retried with a tighter text target and combined usage', async () => {
   const f = fixture();
   const provider = streamFixture([

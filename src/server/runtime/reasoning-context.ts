@@ -30,6 +30,22 @@ export interface PreparedReasoningContext {
   /** True only for a usable provider-usage correction, not a text-only projection. */
   corrected: boolean;
   projectedThinkingBlocks: number;
+  omittedIncompleteReasoning?: true;
+}
+
+/** A cut-off reasoning-only turn contains neither a reply nor an issued tool call. */
+export function isIncompleteReasoningOnly(message: {
+  role: string;
+  stopReason?: unknown;
+  content?: unknown;
+}): boolean {
+  return (
+    message.role === 'assistant' &&
+    message.stopReason === 'length' &&
+    Array.isArray(message.content) &&
+    message.content.length > 0 &&
+    message.content.every((part) => part?.type === 'thinking')
+  );
 }
 
 function count(value: unknown): value is number {
@@ -225,6 +241,13 @@ export function prepareReasoningContext(
   context: TranscriptContext,
   options: ReasoningContextOptions = {},
 ): PreparedReasoningContext {
+  const continued = context.messages.filter((message) => !isIncompleteReasoningOnly(message));
+  if (continued.length !== context.messages.length) {
+    const prepared = prepareReasoningContext(model, normalizeContext({ messages: continued }), {
+      comparison: true,
+    });
+    return { ...prepared, omittedIncompleteReasoning: true };
+  }
   const eligible = supported(model, context.messages);
   const projected = eligible
     ? context.messages.map((message) => projectMessage(message, model))

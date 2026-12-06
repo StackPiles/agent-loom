@@ -60,6 +60,7 @@ import {
 import { runDemo } from './demo.js';
 import { reasoningConfiguration } from './reasoning.js';
 import { prepareReasoningContext } from './reasoning-context.js';
+import { MODEL_INPUT_FAILURE, isConversationCapacityError } from '../../shared/context-recovery.js';
 import { mailContext } from './mail-context.js';
 import { learningPromptContext } from './learning-tools.js';
 import { projectModelImageInput, refreshImagePreferences } from './model-image-input.js';
@@ -675,7 +676,12 @@ export function createRuntime(host: RuntimeHost): Runtime {
     const finishWithError = (
       status: 'stopped' | 'interrupted' | 'failed',
       detail: string,
-      options: { title?: string; stopContext?: TaskStopContext; retryableModelFailure?: true } = {},
+      options: {
+        title?: string;
+        stopContext?: TaskStopContext;
+        retryableModelFailure?: true;
+        contextHold?: 'waiting';
+      } = {},
     ) => {
       host.updateTask(task.id, {
         status,
@@ -683,6 +689,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
         error: detail,
         stopContext: options.stopContext,
         retryableModelFailure: options.retryableModelFailure,
+        contextHold: options.contextHold,
         completedAt: new Date().toISOString(),
       });
       if (messageId) host.updateMessage(messageId, { body: streamed || detail, status: 'error' });
@@ -1064,7 +1071,9 @@ export function createRuntime(host: RuntimeHost): Runtime {
               branch,
             });
             return {
-              skip: prepared.corrected && prepared.estimatedInputTokens <= compactionInputTokens(),
+              skip:
+                Boolean(prepared.corrected || prepared.omittedIncompleteReasoning) &&
+                prepared.estimatedInputTokens <= compactionInputTokens(),
             };
           },
           stream: (selected, transcript, options) =>
@@ -1560,6 +1569,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
                   'The model reached its output-token limit before finishing. The partial answer is preserved. Adjust the output limit or narrow the request, then resume explicitly.',
                 );
               }
+              if (lastAssistant?.role === 'assistant') host.releaseContextHold?.(task.id);
             }
             // This check and the eventual completed update contain no await.
             // A committed late input therefore either continues this task or
@@ -1639,11 +1649,25 @@ export function createRuntime(host: RuntimeHost): Runtime {
         return;
       }
       if (cancelled) finishCancellation(job.cancellationReason ?? 'unexpected');
-      else
-        finishWithError('failed', safeError(context, error), {
+      else {
+        const detail = safeError(context, error);
+        const contextHold = task.kind !== 'learning' && isConversationCapacityError(detail);
+        finishWithError('failed', detail, {
           retryableModelFailure:
             transientModelError && transientModelError === error ? true : undefined,
+          ...(contextHold ? { contextHold: 'waiting', title: 'Conversation needs more context space' } : {}),
         });
+        if (contextHold && host.getTask) {
+          // The controller durably parked the queued tasks in this conversation.
+          // Remove their old runtime entries before admitting the next worker.
+          for (let index = pending.length - 1; index >= 0; index--) {
+            const queued = pending[index];
+            if (keyFor(queued) !== keyFor(task) || !host.getTask(queued.id)?.contextHold) continue;
+            pending.splice(index, 1);
+            scheduling.finish(queued.id);
+          }
+        }
+      }
     } finally {
       try {
         registry.dispose();
@@ -1943,10 +1967,7 @@ function installInferenceGate(
             requestedMaxTokens,
             estimatedInputTokens: estimate.estimatedInputTokens,
           });
-          if (budget.maxTokens === undefined)
-            throw new Error(
-              'The model input exceeds the context window before generation. Context must be summarized before another request can be sent.',
-            );
+          if (budget.maxTokens === undefined) throw new Error(MODEL_INPUT_FAILURE);
           const imageBytes = sessionImages.estimateImageBytes(estimate.transcript.messages);
           const paused = context.roomPauseSignal?.();
           const imageSignal = paused ? AbortSignal.any([signal, paused]) : signal;

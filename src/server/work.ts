@@ -152,6 +152,7 @@ function required<T>(store: Store, kind: string, key: string): T {
 export interface WorkHost {
   enqueueTask(task: NewTask): Task;
   stopTask(taskId: string, context?: TaskStopContext): Promise<unknown>;
+  waitingForContext?(roomId: string, botId: string, workspace: string): Task | undefined;
   changed(): void;
   captureScheduling?(taskId: string): CapturedScheduling;
   inheritScheduling?(taskId: string, captured: CapturedScheduling): void;
@@ -727,7 +728,10 @@ export class WorkService {
     const tasks: WorkCompletionItem[] = this.store
       .list<Task>('tasks')
       .filter(
-        (task) => task.workId === work.id && task.id !== finishingTaskId && ACTIVE.has(task.status),
+        (task) =>
+          task.workId === work.id &&
+          task.id !== finishingTaskId &&
+          (ACTIVE.has(task.status) || (task.contextHold && !task.archivedAt)),
       )
       .map((task) => {
         const ownerInputs = inputs
@@ -1205,7 +1209,7 @@ export class WorkService {
   }
 
   taskSettled(task: Task, recovering = false): void {
-    if (!task.workId) return;
+    if (!task.workId || task.contextHold) return;
     const work = this.store.get<WorkItem>('workItems', task.workId);
     if (!work || work.status !== 'active') return;
     if (task.status === 'completed') {
@@ -1529,18 +1533,22 @@ export class WorkService {
         const source = this.store.get<Task>('tasks', wake.sourceTaskId);
         if (
           source &&
+          !source.contextHold &&
           ['failed', 'stopped', 'interrupted'].includes(source.status) &&
           (!work.reviewedAt || Date.parse(source.updatedAt) > Date.parse(work.reviewedAt))
         )
           problem(
             'The preceding task did not finish. Review and resume that task before continuing.',
           );
-        const blocker = tasks.find(
-          (task) =>
-            task.workId === work.id &&
-            ACTIVE.has(task.status) &&
-            (wake.executionMode !== 'independent' || task.wakeupId === wake.id),
-        );
+        const blocker =
+          this.host.waitingForContext?.(room.id, wake.botId, work.workspacePath) ??
+          tasks.find(
+            (task) =>
+              task.workId === work.id &&
+              (ACTIVE.has(task.status) ||
+                (task.contextHold && !task.archivedAt && wake.executionMode !== 'independent')) &&
+              (wake.executionMode !== 'independent' || task.wakeupId === wake.id),
+          );
         const previous = lastRoomRun.get(room.id) ?? 0;
         const until = previous + policy.minIntervalMinutes * 60_000;
         if (blocker || stamp < until) {

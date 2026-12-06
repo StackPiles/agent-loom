@@ -18,7 +18,9 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createApp } from '../src/server/app.js';
 import { maxModelInputTokens } from '../src/server/runtime/model-context-budget.js';
-import type { Task, TaskInput, TaskInputResult } from '../src/shared/types.js';
+import type { Room, Task, TaskInput, TaskInputResult } from '../src/shared/types.js';
+import { SUMMARY_BUDGET_FAILURE } from '../src/shared/context-recovery.js';
+import { DEFAULT_AUTONOMOUS_WAKEUP_POLICY, type WorkItem } from '../src/shared/work.js';
 
 const FINISHED = new Set(['completed', 'failed', 'stopped', 'cancelled']);
 const LARGE_SUMMARY = 'OLD_SUMMARY_LOG: prior observations and receipts. '.repeat(6_700);
@@ -274,6 +276,77 @@ test('an oversized persisted summary is repaired before the next task while reta
     seed.originalIds.every((id) => ids.has(id)),
     'all historical entries remain saved',
   );
+});
+
+test('legacy blocked work continues the saved session after a reasoning-only reply hit its limit', async (t) => {
+  const f = await fixture(t);
+  const history = await f.seed(false);
+  const manager = history.read();
+  const response = answer('', Date.now());
+  manager.appendMessage({
+    ...response,
+    stopReason: 'length',
+    content: [
+      {
+        type: 'thinking',
+        thinking: 'INCOMPLETE_REASONING_795 '.repeat(24_000),
+        thinkingSignature: 'reasoning_content',
+      },
+    ],
+  });
+  f.store.patch<Room>('rooms', 'room_lounge', {
+    autonomousWakeups: { ...DEFAULT_AUTONOMOUS_WAKEUP_POLICY, mode: 'self' },
+  });
+  const task = f.start();
+  const { work } = f.controller.manageWakeup(task.id, {
+    operation: 'upsert',
+    key: 'existing-review',
+    name: 'Existing review',
+    purpose: 'Finish the review.',
+    reason: 'Check again later.',
+    prompt: 'Continue the original review.',
+    schedule: {
+      type: 'once',
+      dateTime: '2099-06-15T09:00',
+      timeZone: 'UTC',
+      missedRunPolicy: 'run_once',
+    },
+    checkpoint: {
+      summary: 'Review in progress.',
+      completed: 'Saved the completed action and its receipt.',
+      nextStep: 'Review the result.',
+      references: [],
+      doneWhen: 'The result is reported.',
+      uncertainActions: [],
+    },
+  });
+  f.controller.updateTask(task.id, {
+    status: 'failed',
+    error: SUMMARY_BUDGET_FAILURE,
+    startedAt: new Date(Date.now() - 120_000).toISOString(),
+  });
+  f.store.patch<Task>('tasks', task.id, { updatedAt: new Date(Date.now() - 60_000).toISOString() });
+  assert.equal(f.store.get<WorkItem>('workItems', work.id)?.status, 'blocked');
+
+  f.scheduler.start();
+  const summary = await f.request(task, 0);
+  assertSummaryRequest(summary);
+  const source = JSON.stringify(summary.payload.messages);
+  assert.doesNotMatch(source, /INCOMPLETE_REASONING_795/);
+  assert.match(source, /receipt op-9107/i);
+  summary.complete('Keep the owner requirement. Receipt op-9107 confirms the original operation.');
+  const request = await f.request(task, 1);
+  const input = JSON.stringify(request.payload.messages);
+  assert.doesNotMatch(input, /INCOMPLETE_REASONING_795/);
+  assert.match(input, /receipt op-9107/i);
+  request.complete('The original task finished.');
+  const completed = await f.finished(task);
+  await f.scheduler.stop();
+  assert.equal(completed.status, 'completed', completed.error);
+  assert.equal(completed.id, task.id);
+  assert.equal(completed.automaticRetryAttempts, 1);
+  assert.equal(f.store.get<WorkItem>('workItems', work.id)?.status, 'active');
+  assert.match(await readFile(history.file, 'utf8'), /INCOMPLETE_REASONING_795/);
 });
 
 test('real automatic compaction rejects two oversized stop responses without falling back to an unchecked default summary', async (t) => {

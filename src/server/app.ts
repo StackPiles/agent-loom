@@ -128,6 +128,7 @@ export async function createApp(options: AppOptions) {
       changed: controller.changed,
       mail,
       tickWork: () => controller.tickWork(),
+      waitingForContext: (roomId, botId) => Boolean(controller.waitingForContext(roomId, botId)),
     });
     startupCleanup.push(() => scheduler.stop());
     const roomDeletions = new RoomDeletionService(store, controller, scheduler);

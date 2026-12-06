@@ -241,6 +241,8 @@ export interface Task {
   automaticRetryAttempts?: number;
   /** A failed model request had a recognized transient cause. */
   retryableModelFailure?: true;
+  /** Parked with its saved conversation until that conversation fits again. */
+  contextHold?: 'waiting' | 'ready';
   createdAt: string;
   updatedAt: string;
   startedAt?: string;
