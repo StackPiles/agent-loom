@@ -51,6 +51,8 @@ export interface ContextCompactionOptions {
   maxInputTokens: number;
   measure(context: TranscriptContext): number | Promise<number>;
   stream: SummaryStream;
+  /** Compact a retained tool result only if its conversation cannot fit. */
+  compactRetainedResult?(transcript: TranscriptContext, signal?: AbortSignal): Promise<boolean>;
   /** Include pending inputs, live image projection, system instructions, and tool schemas. */
   project?(branch: SessionEntry[]): TranscriptContext | Promise<TranscriptContext>;
   /** Omit only proven unreplayed reasoning from measurement copies, before usage is zeroed. */
@@ -346,12 +348,14 @@ export function createContextCompaction(options: ContextCompactionOptions) {
   const run = async (plan: SummaryPlan): Promise<CompactionResult> => {
     abortIfNeeded(plan.signal);
     assertUnchanged(plan.branch, plan.getCurrentBranch);
-    const sourceTokens = plan.beforeTokens - plan.retainedTokens;
     const footer = fileFooter(plan.files);
-    const footerTokens = Math.max(
-      0,
-      (await measure(candidate(plan.branch, plan.firstKeptEntryId, footer))) - plan.retainedTokens,
-    );
+    const withFooter = candidate(plan.branch, plan.firstKeptEntryId, footer);
+    const measureFooter = async () =>
+      Math.max(0, (await measure(withFooter)) - plan.retainedTokens);
+    let sourceTokens = plan.beforeTokens - plan.retainedTokens;
+    let footerTokens = await measureFooter();
+    let retained: SessionEntry[] | undefined;
+    let recoveredResults = 0;
     let usage: Usage | undefined;
     let afterTokens: number | undefined;
     throwIfFailed();
@@ -361,6 +365,24 @@ export function createContextCompaction(options: ContextCompactionOptions) {
       // A summary may have waited for inference during a room pause. Recalculate
       // the target on retry and validate against the current model budget.
       const maxInputTokens = getMaxInputTokens();
+      // The chosen boundary still includes the newest complete tool calls. If
+      // these results occupy all remaining room, keep that boundary and expose
+      // the largest texts through their saved references.
+      while (
+        plan.retainedTokens + footerTokens >= maxInputTokens &&
+        recoveredResults < 4 &&
+        options.compactRetainedResult
+      ) {
+        retained ??= candidate(plan.branch, plan.firstKeptEntryId, '');
+        if (!(await options.compactRetainedResult(await project(retained), plan.signal))) break;
+        recoveredResults++;
+        abortIfNeeded(plan.signal);
+        assertUnchanged(plan.branch, plan.getCurrentBranch);
+        plan.retainedTokens = await measure(retained);
+        plan.beforeTokens = await measure(plan.branch);
+        sourceTokens = plan.beforeTokens - plan.retainedTokens;
+        footerTokens = await measureFooter();
+      }
       const availableTokens = maxInputTokens - plan.retainedTokens;
       const preferredTarget = Math.floor(
         Math.min(sourceTokens / 2, availableTokens * 0.75, maxInputTokens / 8),

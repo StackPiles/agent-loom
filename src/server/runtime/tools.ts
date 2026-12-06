@@ -50,6 +50,7 @@ import {
 import { IMAGE_INPUT_LIMITS, imageInputLimits } from '../../shared/image-inputs.js';
 import { readablePage, requestText } from './network.js';
 import { imageToolDescription } from './image-tool-descriptions.js';
+import { TOOL_RESULT_REFERENCE } from './tool-result-references.js';
 import {
   generateImage,
   imageGenerationPermission,
@@ -1465,7 +1466,10 @@ export function createTools(context: ToolContext): ToolRegistry {
       offset: Type.Optional(Type.Integer({ minimum: 1 })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
     }),
-    (args) => readWorkspaceFile(settings.workspacePath, args.path, args.offset, args.limit),
+    (args, signal) =>
+      context.toolResultReferences && TOOL_RESULT_REFERENCE.test(args.path)
+        ? context.toolResultReferences.read(args.path, args.offset, args.limit, signal)
+        : readWorkspaceFile(settings.workspacePath, args.path, args.offset, args.limit),
   );
 
   add(

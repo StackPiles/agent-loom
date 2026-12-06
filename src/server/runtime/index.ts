@@ -60,6 +60,7 @@ import {
 import { runDemo } from './demo.js';
 import { reasoningConfiguration } from './reasoning.js';
 import { prepareReasoningContext } from './reasoning-context.js';
+import { createToolResultReferences, type ToolResultReferences } from './tool-result-references.js';
 import { MODEL_INPUT_FAILURE, isConversationCapacityError } from '../../shared/context-recovery.js';
 import { mailContext } from './mail-context.js';
 import { learningPromptContext } from './learning-tools.js';
@@ -815,10 +816,8 @@ export function createRuntime(host: RuntimeHost): Runtime {
         const { thinkingLevel } = reasoningConfiguration(settings.model);
         const registerModel = (configuration: ModelSettings) => {
           const { baseUrl, modelId, contextWindow, maxOutputTokens } = configuration;
-          const {
-            enabled: openAIReasoning,
-            thinkingLevelMap,
-          } = reasoningConfiguration(configuration);
+          const { enabled: openAIReasoning, thinkingLevelMap } =
+            reasoningConfiguration(configuration);
           const url = new URL(baseUrl);
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
             throw new Error(
@@ -872,8 +871,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
             // settings without replacing the session or its completed tool results.
             if (job.session) {
               job.session.agent.state.model = model;
-              job.session.agent.state.thinkingLevel =
-                reasoningConfiguration(saved).thinkingLevel;
+              job.session.agent.state.thinkingLevel = reasoningConfiguration(saved).thinkingLevel;
             }
           }
           return model;
@@ -972,6 +970,22 @@ export function createRuntime(host: RuntimeHost): Runtime {
               settings.workspacePath,
             )
           : SessionManager.create(settings.workspacePath, canonicalSessionDirectory);
+        let savedResults: ToolResultReferences | undefined;
+        const references = () =>
+          (savedResults ??= createToolResultReferences(
+            canonicalSessionDirectory,
+            sessionManager.getSessionId(),
+          ));
+        if (task.kind !== 'learning')
+          context.toolResultReferences = {
+            project: (transcript) => savedResults?.project(transcript) ?? transcript,
+            compactLargest: (transcript, signal) => {
+              const store = references();
+              return store.compactLargest(store.project(transcript), signal);
+            },
+            read: (reference, offset, limit, signal) =>
+              references().read(reference, offset, limit, signal),
+          };
         recordMemoryDiagnostic('session_load_after', { historyBytes: history.residentBytes });
         let residentJsonBytes = history.residentBytes;
         let historyRefreshNeeded = false;
@@ -1062,22 +1076,27 @@ export function createRuntime(host: RuntimeHost): Runtime {
           },
           measure: (transcript) => estimateContextTokens(transcript).tokens,
           prepareMeasurement: (transcript, branch) =>
-            prepareReasoningContext(reasoningBudgetModel(), transcript, {
-              branch,
-              comparison: true,
-            }).transcript,
+            prepareReasoningContext(
+              reasoningBudgetModel(),
+              savedResults?.project(transcript) ?? transcript,
+              { branch, comparison: true },
+            ).transcript,
           decideThreshold: (transcript, branch) => {
-            const prepared = prepareReasoningContext(reasoningBudgetModel(), transcript, {
+            const projected = savedResults?.project(transcript) ?? transcript;
+            const changed = projected !== transcript;
+            const prepared = prepareReasoningContext(reasoningBudgetModel(), projected, {
               branch,
+              comparison: changed,
             });
             return {
               skip:
-                Boolean(prepared.corrected || prepared.omittedIncompleteReasoning) &&
+                Boolean(changed || prepared.corrected || prepared.omittedIncompleteReasoning) &&
                 prepared.estimatedInputTokens <= compactionInputTokens(),
             };
           },
           stream: (selected, transcript, options) =>
             modelRuntime.streamSimple(selected, transcript, options),
+          compactRetainedResult: context.toolResultReferences?.compactLargest,
           project: (branch) => {
             const messages = taskInputs.previewProjection(
               branch,
@@ -1655,7 +1674,9 @@ export function createRuntime(host: RuntimeHost): Runtime {
         finishWithError('failed', detail, {
           retryableModelFailure:
             transientModelError && transientModelError === error ? true : undefined,
-          ...(contextHold ? { contextHold: 'waiting', title: 'Conversation needs more context space' } : {}),
+          ...(contextHold
+            ? { contextHold: 'waiting', title: 'Conversation needs more context space' }
+            : {}),
         });
         if (contextHold && host.getTask) {
           // The controller durably parked the queued tasks in this conversation.
@@ -1958,15 +1979,34 @@ function installInferenceGate(
             conversation,
             settings.images,
           );
-          const estimate = prepareReasoningContext(request.model, request.transcript, {
-            branch: conversation ? currentBranch() : undefined,
-          });
-          const budget = planModelContextBudget({
-            contextWindow: request.model.contextWindow,
-            configuredMaxTokens: settings.model.maxOutputTokens,
-            requestedMaxTokens,
-            estimatedInputTokens: estimate.estimatedInputTokens,
-          });
+          const branch = conversation ? currentBranch() : undefined;
+          const references = conversation ? context.toolResultReferences : undefined;
+          const estimateRequest = () => {
+            const projected = references?.project(request.transcript) ?? request.transcript;
+            return prepareReasoningContext(request.model, projected, {
+              branch,
+              comparison: projected !== request.transcript,
+            });
+          };
+          const planBudget = (estimatedInputTokens: number) =>
+            planModelContextBudget({
+              contextWindow: request.model.contextWindow,
+              configuredMaxTokens: settings.model.maxOutputTokens,
+              requestedMaxTokens,
+              estimatedInputTokens,
+            });
+          let estimate = estimateRequest();
+          let budget = planBudget(estimate.estimatedInputTokens);
+          for (
+            let attempt = 0;
+            budget.maxTokens === undefined &&
+            attempt < 4 &&
+            (await references?.compactLargest(estimate.transcript, signal));
+            attempt++
+          ) {
+            estimate = estimateRequest();
+            budget = planBudget(estimate.estimatedInputTokens);
+          }
           if (budget.maxTokens === undefined) throw new Error(MODEL_INPUT_FAILURE);
           const imageBytes = sessionImages.estimateImageBytes(estimate.transcript.messages);
           const paused = context.roomPauseSignal?.();

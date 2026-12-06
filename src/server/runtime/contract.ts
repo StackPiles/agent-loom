@@ -181,6 +181,7 @@ export interface Runtime {
 }
 export interface ToolContext {
   host: RuntimeHost;
+  toolResultReferences?: import('./tool-result-references.js').ToolResultReferences;
   task: Task;
   settings: Settings;
   signal: AbortSignal;

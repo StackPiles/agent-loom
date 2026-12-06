@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +64,7 @@ interface ModelRequest {
   };
   response: ServerResponse;
   complete(text: string, inputTokens?: number): void;
+  useTool(name: string, args: Record<string, unknown>): void;
 }
 
 /** Persisted historical fixtures, real Pi hooks and a controlled local model endpoint. */
@@ -84,6 +85,39 @@ async function fixture(t: TestContext) {
     requests.push({
       payload,
       response,
+      useTool(name, args) {
+        const base = {
+          id: `call-response-${index}`,
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'compaction-fixture',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: 'assistant',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: `read-result-${index}`,
+                    type: 'function',
+                    function: { name, arguments: JSON.stringify(args) },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        };
+        response.write(`data: ${JSON.stringify(base)}\n\n`);
+        response.write(
+          `data: ${JSON.stringify({
+            ...base,
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          })}\n\n`,
+        );
+        response.end('data: [DONE]\n\n');
+      },
       complete(text, inputTokens) {
         assert.equal(response.destroyed, false, 'a live fixture request is required');
         const base = {
@@ -143,6 +177,7 @@ async function fixture(t: TestContext) {
   return {
     ...instance,
     requests,
+    sessionDir,
     current,
     async seed(storedSummary: boolean) {
       const manager = SessionManager.create(workspace, sessionDir);
@@ -228,6 +263,25 @@ async function fixture(t: TestContext) {
 function assertSummaryRequest(request: ModelRequest) {
   assert.equal(request.payload.tools?.length ?? 0, 0);
   assert.match(JSON.stringify(request.payload.messages), /Rewrite the summary into at most/);
+}
+
+function appendHistoricalResult(manager: SessionManager, text: string) {
+  const timestamp = Date.now();
+  manager.appendMessage({
+    ...answer('', timestamp),
+    stopReason: 'toolUse',
+    content: [
+      { type: 'toolCall', id: 'old-read', name: 'read_file', arguments: { path: 'evidence.txt' } },
+    ],
+  });
+  manager.appendMessage({
+    role: 'toolResult',
+    toolCallId: 'old-read',
+    toolName: 'read_file',
+    isError: false,
+    timestamp: timestamp + 1,
+    content: [{ type: 'text', text }],
+  });
 }
 
 test('an oversized persisted summary is repaired before the next task while retaining its boundary and original history', async (t) => {
@@ -347,6 +401,55 @@ test('legacy blocked work continues the saved session after a reasoning-only rep
   assert.equal(completed.automaticRetryAttempts, 1);
   assert.equal(f.store.get<WorkItem>('workItems', work.id)?.status, 'active');
   assert.match(await readFile(history.file, 'utf8'), /INCOMPLETE_REASONING_795/);
+});
+
+test('an ordinary task keeps a complete result in one inference and writes no recovery files', async (t) => {
+  const f = await fixture(t);
+  const history = await f.seed(false);
+  const result = 'Ordinary historical result. '.repeat(500);
+  appendHistoricalResult(history.read(), result);
+
+  const task = f.start();
+  const request = await f.request(task, 0);
+  assert.ok(JSON.stringify(request.payload.messages).includes(result));
+  request.complete('The saved evidence is sufficient.');
+  assert.equal((await f.finished(task)).status, 'completed');
+  assert.equal(f.requests.length, 1);
+  assert.equal(
+    (await readdir(f.sessionDir)).some((name) => name.startsWith('tool-results-')),
+    false,
+  );
+});
+
+test('an oversized retained tool result is available through read_file after recovery', async (t) => {
+  const f = await fixture(t);
+  const history = await f.seed(false);
+  const prefix = 'Large original tool result. '.repeat(22_500);
+  const needle = 'EXACT_MIDDLE_OF_SAVED_RESULT_2407';
+  appendHistoricalResult(history.read(), prefix + needle + ' following evidence. '.repeat(5_000));
+
+  const task = f.start();
+  const first = await f.request(task, 0);
+  assertSummaryRequest(first);
+  first.complete('Continue the requested review using the saved tool result and original receipt.');
+  const second = await f.request(task, 1);
+  const preview = JSON.stringify(second.payload.messages);
+  const path = preview.match(/loom-result:[a-f0-9]{24}:[a-f0-9]{64}/)?.[0];
+  assert.ok(path);
+  assert.equal(preview.includes(needle), false);
+  assert.ok(preview.length < prefix.length / 2);
+  second.useTool('read_file', { path, offset: Buffer.byteLength(prefix) + 1, limit: 1 });
+
+  const third = await f.request(task, 2);
+  const returnedPage = third.payload.messages.findLast((message) => message.role === 'tool');
+  assert.ok(
+    JSON.stringify(returnedPage ?? null).includes(needle),
+    `Tool page missing from next inference: ${JSON.stringify(returnedPage ?? third.payload.messages.at(-1) ?? null).slice(0, 400)}`,
+  );
+  third.complete('Verified the middle of the original result.');
+  assert.equal((await f.finished(task)).status, 'completed');
+  assert.equal(f.requests.length, 3);
+  assert.ok((await readFile(history.file, 'utf8')).includes(needle));
 });
 
 test('real automatic compaction rejects two oversized stop responses without falling back to an unchecked default summary', async (t) => {

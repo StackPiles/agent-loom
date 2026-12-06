@@ -241,8 +241,8 @@ export function prepareReasoningContext(
   context: TranscriptContext,
   options: ReasoningContextOptions = {},
 ): PreparedReasoningContext {
-  const continued = context.messages.filter((message) => !isIncompleteReasoningOnly(message));
-  if (continued.length !== context.messages.length) {
+  if (context.messages.some(isIncompleteReasoningOnly)) {
+    const continued = context.messages.filter((message) => !isIncompleteReasoningOnly(message));
     const prepared = prepareReasoningContext(model, normalizeContext({ messages: continued }), {
       comparison: true,
     });
