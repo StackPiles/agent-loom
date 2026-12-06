@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createApp } from '../src/server/app.js';
 import type { NewTask } from '../src/server/runtime/contract.js';
 import type { WakeupInput } from '../src/server/work.js';
+import { SUMMARY_BUDGET_FAILURE } from '../src/shared/context-recovery.js';
 import type { Bot, Room, Task } from '../src/shared/types.js';
 import {
   DEFAULT_AUTONOMOUS_WAKEUP_POLICY,
@@ -560,6 +561,43 @@ test('automatic task recovery honors stops, uncertain operations and permanent e
   assert.equal(f.work(permanent.work.id).status, 'blocked');
   for (const { source } of [stopped, manual, uncertain, permanent])
     assert.equal(f.store.get<Task>('tasks', source.id)?.automaticRetryAttempts, undefined);
+});
+
+test('a context hold preserves due reservations and other conversations keep working', async (t) => {
+  const f = await fixture(t);
+  const held = f.schedule();
+  const peer = f.task();
+  const independent = f.schedule(f.task({ botId: 'bot_nova' }));
+  f.complete(independent.source.id);
+  f.controller.updateTask(held.source.id, {
+    status: 'failed',
+    error: SUMMARY_BUDGET_FAILURE,
+    contextHold: 'waiting',
+  });
+  assert.equal(f.work(held.work.id).status, 'active');
+  assert.equal(f.store.get<Task>('tasks', peer.id)?.contextHold, 'waiting');
+
+  f.advance(due);
+  await f.tick();
+  assert.equal(f.wake(held.wakeup.id).status, 'scheduled');
+  assert.equal(f.wake(independent.wakeup.id).status, 'dispatched');
+  const occurrence = f.store
+    .list<{ wakeupId: string; blockingTaskId?: string }>('wakeupOccurrences')
+    .find((entry) => entry.wakeupId === held.wakeup.id);
+  assert.equal(occurrence?.blockingTaskId, held.source.id);
+
+  const restarted = await f.restart();
+  const saved = (id: string) => restarted.store.get<Task>('tasks', id)!;
+  assert.equal(
+    restarted.controller.waitingForContext(held.source.roomId, held.source.botId)?.contextHold,
+    'waiting',
+  );
+  restarted.controller.resume(held.source.id);
+  restarted.controller.releaseContextHold(held.source.id);
+  await f.tick(restarted);
+  assert.equal(saved(peer.id).status, 'queued');
+  assert.equal(saved(peer.id).contextHold, undefined);
+  assert.equal(restarted.store.get<WorkItem>('workItems', held.work.id)?.status, 'active');
 });
 
 test('owner pause stops associated tasks, holds reservations, and resumes only after explicit review', async (t) => {

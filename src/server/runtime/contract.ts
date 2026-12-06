@@ -94,6 +94,7 @@ export interface RuntimeHost {
   getBot?(id: string): Bot | undefined;
   getRoom?(id: string): Room | undefined;
   getTask?(id: string): Task | undefined;
+  releaseContextHold?(taskId: string): void;
   /** Public service projection only; credentials remain behind readServiceCredentialForBot. */
   getServiceAccount?(id: string): ServiceAccount | undefined;
   getSecrets(): RuntimeSecrets;
@@ -180,6 +181,7 @@ export interface Runtime {
 }
 export interface ToolContext {
   host: RuntimeHost;
+  toolResultReferences?: import('./tool-result-references.js').ToolResultReferences;
   task: Task;
   settings: Settings;
   signal: AbortSignal;

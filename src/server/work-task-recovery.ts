@@ -1,4 +1,5 @@
 import { classifyTaskInterruption } from '../shared/task-interruption.js';
+import { isConversationCapacityError } from '../shared/context-recovery.js';
 import type { Approval, Room, Task } from '../shared/types.js';
 import type { Wakeup, WorkItem } from '../shared/work.js';
 import type { MailDraft } from '../shared/mail-accounts.js';
@@ -28,7 +29,7 @@ function transientFailure(task: Task): boolean {
       TRANSIENT_INTERRUPTS.has(classifyTaskInterruption(error))
     );
   if (task.status !== 'failed') return false;
-  if (task.retryableModelFailure === true) return true;
+  if (task.retryableModelFailure === true || isConversationCapacityError(error)) return true;
 
   // These diagnostics also identify failures recorded before automatic retries existed.
   return (
@@ -121,19 +122,28 @@ export function dueWorkTaskRetries(store: Store, works: WorkItem[], stamp: numbe
   });
   if (!due.length) return [];
 
-  const pending = store
-    .list<Approval>('approvals')
-    .filter((approval) => approval.status === 'pending');
+  const pending = store.list<Approval>('approvals').filter((item) => item.status === 'pending');
   const operations = store.list<OperationRecord>('operations');
-  return due.filter(
-    ({ work, relatedIds }) =>
-      !pending.some((approval) => relatedIds.has(approval.taskId)) &&
-      !operations.some((operation) => {
-        if (!relatedIds.has(operation.taskId)) return false;
-        if (operationNeedsReview(operation, work)) return true;
-        if (operation.toolName !== 'send_mail' || operation.uncertainty?.reviewedAt) return false;
-        const draft = store.get<MailDraft>('mailDrafts', String(operation.args.draftId));
-        return draft?.status === 'sending' || draft?.status === 'unknown';
-      }),
+  return due.filter(({ work, relatedIds }) =>
+    automaticTaskRecoveryAllowed(store, work, relatedIds, pending, operations),
+  );
+}
+
+export function automaticTaskRecoveryAllowed(
+  store: Store,
+  work: WorkItem | undefined,
+  relatedIds: Set<string>,
+  pending = store.list<Approval>('approvals').filter((item) => item.status === 'pending'),
+  operations = store.list<OperationRecord>('operations'),
+): boolean {
+  return (
+    !pending.some((approval) => relatedIds.has(approval.taskId)) &&
+    !operations.some((operation) => {
+      if (!relatedIds.has(operation.taskId)) return false;
+      if (operationNeedsReview(operation, work ?? {})) return true;
+      if (operation.toolName !== 'send_mail' || operation.uncertainty?.reviewedAt) return false;
+      const draft = store.get<MailDraft>('mailDrafts', String(operation.args.draftId));
+      return draft?.status === 'sending' || draft?.status === 'unknown';
+    })
   );
 }

@@ -56,7 +56,7 @@ import { TaskInputSupersededError } from '../shared/task-inputs.js';
 import { listTaskInputs, markTaskInputsDelivered, receiveTaskInput } from './task-inputs.js';
 import { reconcileAutomaticTaskHistory } from './task-history.js';
 import { recoverLegacyUpdateWork } from './update-work-recovery.js';
-import { dueWorkTaskRetries } from './work-task-recovery.js';
+import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
 import {
   normalizeMemory,
@@ -100,6 +100,7 @@ export class Controller implements RuntimeHost {
   private readonly snapshotChanges = new SnapshotChanges();
   private readonly stopObservingStore: () => void;
   private taskHistoryDirty = true;
+  private readonly contextHeldTasks = new Set<string>();
   private readonly learning: LearningStore;
   private readonly scheduling: SchedulingService;
   readonly work: WorkService;
@@ -113,6 +114,8 @@ export class Controller implements RuntimeHost {
     this.work = new WorkService(store, {
       enqueueTask: (task) => this.enqueueTask(task),
       stopTask: (taskId, context) => this.stop(taskId, context),
+      waitingForContext: (roomId, botId, workspace) =>
+        this.waitingForContext(roomId, botId, workspace),
       changed: () => {
         this.taskHistoryDirty = true;
         this.changed();
@@ -137,6 +140,7 @@ export class Controller implements RuntimeHost {
     );
     // A process restart must never silently repeat a side effect.
     for (const task of store.list<Task>('tasks')) {
+      if (task.contextHold && !deletingRooms.has(task.roomId)) this.contextHeldTasks.add(task.id);
       if (deletingRooms.has(task.roomId) || !ACTIVE.has(task.status)) continue;
       if (task.stopContext) {
         // The stop request is durable before asynchronous runtime cleanup. A
@@ -302,7 +306,93 @@ export class Controller implements RuntimeHost {
       this.taskHistoryDirty = true;
     }
   }
+  waitingForContext(roomId: string, botId: string, workspace?: string): Task | undefined {
+    if (!this.contextHeldTasks.size) return undefined;
+    const path = workspace ?? this.roomWorkspacePath(roomId);
+    for (const id of this.contextHeldTasks) {
+      const task = this.getTask(id);
+      if (
+        task?.status !== 'failed' ||
+        task.contextHold !== 'waiting' ||
+        task.archivedAt ||
+        task.roomId !== roomId ||
+        task.botId !== botId ||
+        task.workspacePath !== path
+      )
+        continue;
+      const work = task.workId ? this.store.get<WorkItem>('workItems', task.workId) : undefined;
+      if (work?.status !== 'completed' && work?.status !== 'cancelled') return task;
+    }
+    return undefined;
+  }
+
+  private holdConversation(taskId: string, patch: Partial<Task>): void {
+    const task = required<Task>(this.store, 'tasks', taskId);
+    const stamp = now();
+    const pending = this.store
+      .list<Task>('tasks')
+      .filter(
+        (candidate) =>
+          candidate.status === 'queued' &&
+          !candidate.stopContext &&
+          candidate.kind !== 'learning' &&
+          candidate.roomId === task.roomId &&
+          candidate.botId === task.botId &&
+          candidate.workspacePath === task.workspacePath,
+      );
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.store.patch<Task>('tasks', taskId, { ...patch, updatedAt: stamp });
+      for (const candidate of pending)
+        this.store.patch<Task>('tasks', candidate.id, {
+          status: 'failed',
+          contextHold: 'waiting',
+          error: patch.error,
+          updatedAt: stamp,
+        });
+      this.store.db.exec('COMMIT');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.contextHeldTasks.add(task.id);
+    for (const candidate of pending) this.contextHeldTasks.add(candidate.id);
+    this.taskHistoryDirty = true;
+    this.changed();
+  }
+
+  releaseContextHold(taskId: string): void {
+    if (!this.contextHeldTasks.size) return;
+    const current = this.getTask(taskId);
+    if (!current || current.kind === 'learning') return;
+    const waiting = [...this.contextHeldTasks]
+      .map((id) => this.getTask(id))
+      .filter(
+        (task): task is Task =>
+          task?.status === 'failed' &&
+          task.contextHold === 'waiting' &&
+          task.roomId === current.roomId &&
+          task.botId === current.botId &&
+          task.workspacePath === current.workspacePath,
+      );
+    if (!waiting.length) return;
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const task of waiting)
+        this.store.patch<Task>('tasks', task.id, { contextHold: 'ready' });
+      this.store.db.exec('COMMIT');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.changed();
+  }
+
   updateTask(taskId: string, patch: Partial<Task>, cause?: TaskUpdateCause) {
+    if (patch.status === 'failed' && patch.contextHold === 'waiting') {
+      this.holdConversation(taskId, patch);
+      return;
+    }
     const task = this.store.patch<Task>('tasks', taskId, { ...patch, updatedAt: now() });
     if ('status' in patch || 'workId' in patch || 'roomId' in patch) this.taskHistoryDirty = true;
     // A runtime-confirmed update checkpoint briefly uses stopped while its
@@ -608,6 +698,10 @@ export class Controller implements RuntimeHost {
           409,
         );
     }
+    const held =
+      input.kind === 'learning'
+        ? undefined
+        : this.waitingForContext(input.roomId, input.botId, workspacePath);
     const task: Task = {
       id: taskId,
       roomId: input.roomId,
@@ -616,7 +710,9 @@ export class Controller implements RuntimeHost {
       ...(input.inputImageIds?.length ? { inputImageIds: [...input.inputImageIds] } : {}),
       ...(input.notificationReply ? { notificationReply: input.notificationReply } : {}),
       workspacePath,
-      status: 'queued',
+      ...(held
+        ? { status: 'failed', contextHold: 'waiting', error: held.error }
+        : { status: 'queued' }),
       parentTaskId: input.parentTaskId,
       rootTaskId,
       depth,
@@ -629,8 +725,9 @@ export class Controller implements RuntimeHost {
       outputTokens: 0,
     };
     this.store.put('tasks', task);
+    if (held) this.contextHeldTasks.add(task.id);
     this.changed();
-    this.startPersisted(task);
+    if (!held) this.startPersisted(task);
     return task;
   };
   private startPersisted(task: Task) {
@@ -835,6 +932,7 @@ export class Controller implements RuntimeHost {
       stopContext: undefined,
       automaticRetryAttempts,
       retryableModelFailure: undefined,
+      contextHold: undefined,
       completedAt: undefined,
       archivedAt: undefined,
       archiveReason: undefined,
@@ -845,8 +943,44 @@ export class Controller implements RuntimeHost {
 
   tickWork(): void {
     if (this.closing || this.maintenance) return;
-    if (this.runtime) this.retryBlockedWork();
+    if (this.runtime) {
+      this.retryBlockedWork();
+      this.resumeReleasedContextTasks();
+    }
     this.work.tick();
+  }
+
+  private resumeReleasedContextTasks(): void {
+    for (const id of this.contextHeldTasks) {
+      const task = this.getTask(id);
+      if (!task || task.status !== 'failed' || !task.contextHold) {
+        this.contextHeldTasks.delete(id);
+        continue;
+      }
+      if (task.contextHold !== 'ready' || task.archivedAt || task.stopContext) continue;
+      const room = this.getRoom(task.roomId);
+      if (!room || room.paused || room.archived || room.deletion) continue;
+      if (this.waitingForContext(task.roomId, task.botId, task.workspacePath)) continue;
+      const work = task.workId ? this.store.get<WorkItem>('workItems', task.workId) : undefined;
+      if (task.workId && work?.status !== 'active') continue;
+      const related = work
+        ? this.store.list<Task>('tasks').filter((candidate) => candidate.workId === work.id)
+        : [task];
+      if (!automaticTaskRecoveryAllowed(this.store, work, new Set(related.map((item) => item.id))))
+        continue;
+      let resumed: Task;
+      try {
+        resumed = this.requeueTask(task, task.automaticRetryAttempts);
+      } catch (error) {
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status === 400 || status === 404 || status === 409 || status === 429) continue;
+        throw error;
+      }
+      this.contextHeldTasks.delete(id);
+      this.taskHistoryDirty = true;
+      this.changed();
+      this.startPersisted(resumed);
+    }
   }
 
   private retryBlockedWork(): void {
@@ -856,9 +990,20 @@ export class Controller implements RuntimeHost {
       this.store.db.exec('BEGIN IMMEDIATE');
       try {
         this.work.activateForAutomaticRetry(work);
-        queued = tasks.map((task) =>
-          this.requeueTask(task, (task.automaticRetryAttempts ?? 0) + 1),
-        );
+        queued = tasks.map((task) => {
+          const held = this.waitingForContext(task.roomId, task.botId, task.workspacePath);
+          const resumed = this.requeueTask(
+            task,
+            held ? task.automaticRetryAttempts : (task.automaticRetryAttempts ?? 0) + 1,
+          );
+          return held
+            ? this.store.patch<Task>('tasks', resumed.id, {
+                status: 'failed',
+                contextHold: 'waiting',
+                error: held.error,
+              })
+            : resumed;
+        });
         this.store.db.exec('COMMIT');
       } catch (error) {
         this.store.db.exec('ROLLBACK');
@@ -869,6 +1014,10 @@ export class Controller implements RuntimeHost {
 
       this.taskHistoryDirty = true;
       for (const task of queued) {
+        if (task.contextHold) {
+          this.contextHeldTasks.add(task.id);
+          continue;
+        }
         this.addActivity({
           roomId: task.roomId,
           botId: task.botId,

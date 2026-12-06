@@ -226,6 +226,16 @@ export function getTaskStatus(
     ),
     connected,
   });
+  if (task.status === 'failed' && task.contextHold) {
+    presentation = {
+      ...presentation,
+      label: locale === 'ja' ? '会話履歴の調整待ち' : 'Waiting for conversation recovery',
+      detail:
+        locale === 'ja'
+          ? 'この会話に必要な入力枠を確保できず、タスクを保留しています。'
+          : 'This task is held until the conversation can fit the model input.',
+    };
+  }
   if (task.status === 'stopped' && task.stopContext) {
     const actorName =
       task.stopContext.actorType === 'bot'

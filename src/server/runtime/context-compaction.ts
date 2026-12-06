@@ -19,6 +19,16 @@ import {
   type SessionBeforeCompactResult,
   type SessionEntry,
 } from '@earendil-works/pi-coding-agent';
+import {
+  SUMMARY_BUDGET_FAILURE,
+  SUMMARY_GENERATION_LIMIT,
+  SUMMARY_INPUT_FAILURE,
+  SUMMARY_SIZE_FAILURE,
+} from '../../shared/context-recovery.js';
+import { maxModelInputTokens } from './model-context-budget.js';
+import { isIncompleteReasoningOnly } from './reasoning-context.js';
+
+class SummarySourceTooLarge extends Error {}
 
 type SummaryArguments = Parameters<typeof generateSummaryWithUsage>;
 type SummaryStream = NonNullable<SummaryArguments[9]>;
@@ -41,6 +51,8 @@ export interface ContextCompactionOptions {
   maxInputTokens: number;
   measure(context: TranscriptContext): number | Promise<number>;
   stream: SummaryStream;
+  /** Compact a retained tool result only if its conversation cannot fit. */
+  compactRetainedResult?(transcript: TranscriptContext, signal?: AbortSignal): Promise<boolean>;
   /** Include pending inputs, live image projection, system instructions, and tool schemas. */
   project?(branch: SessionEntry[]): TranscriptContext | Promise<TranscriptContext>;
   /** Omit only proven unreplayed reasoning from measurement copies, before usage is zeroed. */
@@ -203,9 +215,11 @@ export function createContextCompaction(options: ContextCompactionOptions) {
     // These copies are for measurement only; the session log is never rewritten.
     const count = await options.measure(
       normalizeContext({
-        messages: transcript.messages.map((message) =>
-          message.role === 'assistant' ? { ...message, usage: unusedUsage } : message,
-        ),
+        messages: transcript.messages
+          .filter((message) => !isIncompleteReasoningOnly(message))
+          .map((message) =>
+            message.role === 'assistant' ? { ...message, usage: unusedUsage } : message,
+          ),
       }),
     );
     if (!Number.isFinite(count) || count < 0) {
@@ -236,9 +250,19 @@ export function createContextCompaction(options: ContextCompactionOptions) {
     return [...branch, entry];
   };
 
-  const generate = async (plan: SummaryPlan, targetTokens: number, attempt: number) => {
+  const generate = async (
+    plan: SummaryPlan,
+    targetTokens: number,
+    attempt: number,
+    depth = 0,
+  ): Promise<{ text: string; usage: Usage }> => {
     let responsePromise: Promise<AssistantMessage> | undefined;
     const observingStream: SummaryStream = async (model, context, streamOptions) => {
+      const outputReserve = Math.min(model.maxTokens, Math.max(16, Math.min(2_048, targetTokens)));
+      if (
+        (await options.measure(context)) > maxModelInputTokens(model.contextWindow, outputReserve)
+      )
+        throw new SummarySourceTooLarge();
       const stream = await options.stream(model, context, streamOptions);
       responsePromise = stream.result();
       return stream;
@@ -260,9 +284,10 @@ export function createContextCompaction(options: ContextCompactionOptions) {
         ? [`Additional user instructions:\n${plan.customInstructions}`]
         : []),
     ].join('\n');
+    const messages = plan.messages.filter((message) => !isIncompleteReasoningOnly(message));
     try {
       const result = await generateSummaryWithUsage(
-        plan.messages,
+        messages,
         options.model,
         undefined,
         undefined,
@@ -288,7 +313,31 @@ export function createContextCompaction(options: ContextCompactionOptions) {
       return { text: result.text.trim(), usage: result.usage };
     } catch (error) {
       abortIfNeeded(plan.signal);
+      if (error instanceof SummarySourceTooLarge) {
+        // Summarize chronological batches and merge each into the checkpoint.
+        // Keep a tool call with all of its results within the same batch.
+        const midpoint = Math.floor(messages.length / 2);
+        let cut = midpoint;
+        while (cut > 0 && messages[cut]?.role === 'toolResult') cut--;
+        if (depth >= 3 || cut === 0) throw new Error(SUMMARY_INPUT_FAILURE);
+        const first = await generate(
+          { ...plan, messages: messages.slice(0, cut) },
+          targetTokens,
+          attempt,
+          depth + 1,
+        );
+        assertUnchanged(plan.branch, plan.getCurrentBranch);
+        const second = await generate(
+          { ...plan, messages: messages.slice(cut), previousSummary: first.text },
+          targetTokens,
+          attempt,
+          depth + 1,
+        );
+        return { text: second.text, usage: addUsage(first.usage, second.usage) };
+      }
       const response = await responsePromise?.catch(() => undefined);
+      if (response?.stopReason === 'length')
+        throw new Error(SUMMARY_GENERATION_LIMIT, { cause: error });
       const reason = response && response.stopReason !== 'stop' ? ` (${response.stopReason})` : '';
       throw new Error(`Summary generation failed${reason}; the previous context is preserved.`, {
         cause: error,
@@ -299,12 +348,14 @@ export function createContextCompaction(options: ContextCompactionOptions) {
   const run = async (plan: SummaryPlan): Promise<CompactionResult> => {
     abortIfNeeded(plan.signal);
     assertUnchanged(plan.branch, plan.getCurrentBranch);
-    const sourceTokens = plan.beforeTokens - plan.retainedTokens;
     const footer = fileFooter(plan.files);
-    const footerTokens = Math.max(
-      0,
-      (await measure(candidate(plan.branch, plan.firstKeptEntryId, footer))) - plan.retainedTokens,
-    );
+    const withFooter = candidate(plan.branch, plan.firstKeptEntryId, footer);
+    const measureFooter = async () =>
+      Math.max(0, (await measure(withFooter)) - plan.retainedTokens);
+    let sourceTokens = plan.beforeTokens - plan.retainedTokens;
+    let footerTokens = await measureFooter();
+    let retained: SessionEntry[] | undefined;
+    let recoveredResults = 0;
     let usage: Usage | undefined;
     let afterTokens: number | undefined;
     throwIfFailed();
@@ -314,14 +365,35 @@ export function createContextCompaction(options: ContextCompactionOptions) {
       // A summary may have waited for inference during a room pause. Recalculate
       // the target on retry and validate against the current model budget.
       const maxInputTokens = getMaxInputTokens();
+      // The chosen boundary still includes the newest complete tool calls. If
+      // these results occupy all remaining room, keep that boundary and expose
+      // the largest texts through their saved references.
+      while (
+        plan.retainedTokens + footerTokens >= maxInputTokens &&
+        recoveredResults < 4 &&
+        options.compactRetainedResult
+      ) {
+        retained ??= candidate(plan.branch, plan.firstKeptEntryId, '');
+        if (!(await options.compactRetainedResult(await project(retained), plan.signal))) break;
+        recoveredResults++;
+        abortIfNeeded(plan.signal);
+        assertUnchanged(plan.branch, plan.getCurrentBranch);
+        plan.retainedTokens = await measure(retained);
+        plan.beforeTokens = await measure(plan.branch);
+        sourceTokens = plan.beforeTokens - plan.retainedTokens;
+        footerTokens = await measureFooter();
+      }
       const availableTokens = maxInputTokens - plan.retainedTokens;
-      const targetTokens = Math.floor(
+      const preferredTarget = Math.floor(
         Math.min(sourceTokens / 2, availableTokens * 0.75, maxInputTokens / 8),
       );
-      if (targetTokens <= footerTokens)
-        throw new Error(
-          'The retained conversation and required references leave no safe summary budget.',
-        );
+      // When the preferred size leaves no summary text, use the available input
+      // room provided the result still shrinks and keeps every file reference.
+      const targetTokens =
+        preferredTarget > footerTokens
+          ? preferredTarget
+          : Math.min(sourceTokens - 1, availableTokens);
+      if (targetTokens <= footerTokens) throw new Error(SUMMARY_BUDGET_FAILURE);
       if (attempt === 0) plan.onGenerationStart?.(targetTokens);
       // The visible-text target tightens once; the reasoning/generation limit is
       // left to the shared request budget. Never truncate a completed response.
@@ -359,9 +431,7 @@ export function createContextCompaction(options: ContextCompactionOptions) {
         };
       }
     }
-    throw new Error(
-      'Two complete summaries exceeded the safe size target; the previous context is preserved.',
-    );
+    throw new Error(SUMMARY_SIZE_FAILURE);
   };
 
   const beforeCompact = async (

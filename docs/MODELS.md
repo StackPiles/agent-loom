@@ -45,6 +45,10 @@ A summary must finish normally and leave enough estimated room for the retained 
 
 Oversized summaries saved by older versions are checked before the next task continues. Loom can rewrite the summary itself while keeping the same recent-history boundary, even when there are no other old messages for Pi to compact. A successful repair appends a checkpoint; it does not delete the original session log. The activity timeline reports estimated sizes. If safe reduction fails, the task stops with the old history available for explicit recovery instead of repeatedly sending an unchanged oversized context.
 
+A reasoning-only response cut off at its output limit stays in the saved transcript and is omitted when preparing the next model input or summary. Large summary sources can be processed in chronological batches. Loom saves the merged result after checking its size alongside the retained conversation and file references.
+
+When a large retained text tool result leaves no room for a safe summary or response, Loom can substitute a short preview and a conversation-scoped reference. The bot can retrieve the original text in UTF-8 pages with `read_file`, using the byte offset supplied with each page. The original transcript stays available. Requests that already fit require no saved-result copies or extra model calls.
+
 Both the original and candidate summaries are compared using the same message-size estimate, without reusing usage from the old context. Only reasoning proven absent from the next request is omitted from that comparison. A threshold check that needs no summary does not create an interrupted-summary activity. These are capacity safeguards, not a guarantee that an LLM summary preserves every detail. The full original session remains stored.
 
 Choose budgets supported by both the model and the running server. Increasing Loom's setting does not enlarge the server's actual context, its output capability, or available memory. Full input and full output cannot each independently consume the same context window.
