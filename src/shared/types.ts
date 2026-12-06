@@ -237,6 +237,10 @@ export interface Task {
   error?: string;
   /** Structured, server-recorded stop cause. Absent on legacy stop messages. */
   stopContext?: TaskStopContext;
+  /** Automatic recoveries already admitted for this task. */
+  automaticRetryAttempts?: number;
+  /** A failed model request had a recognized transient cause. */
+  retryableModelFailure?: true;
   createdAt: string;
   updatedAt: string;
   startedAt?: string;

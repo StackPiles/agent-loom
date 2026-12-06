@@ -17,6 +17,7 @@ import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript';
 import { getGlobalDispatcher } from 'undici';
 import { createApp } from '../src/server/app.js';
 import {
+  isRetryableModelFailure,
   streamWithModelTimeouts,
   type ModelRequestTimeouts,
 } from '../src/server/runtime/model-stream.js';
@@ -474,6 +475,22 @@ for (const [code, expected] of [
     assert.equal(calls, 1);
   });
 }
+
+test('a reset model connection is eligible for automatic work recovery', async () => {
+  const response = request(
+    'https://fixture.invalid/unused',
+    { responseTimeoutMs: 2_000, idleTimeoutMs: 300 },
+    undefined,
+    async () => {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }),
+      });
+    },
+  );
+  const result = await response.result();
+  assert.equal(result.stopReason, 'error');
+  assert.ok(isRetryableModelFailure(result));
+});
 
 test('an unrecognized transport code and the SDK short timeout remain an unknown source', async () => {
   let calls = 0;

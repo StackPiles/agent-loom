@@ -56,6 +56,7 @@ import { TaskInputSupersededError } from '../shared/task-inputs.js';
 import { listTaskInputs, markTaskInputsDelivered, receiveTaskInput } from './task-inputs.js';
 import { reconcileAutomaticTaskHistory } from './task-history.js';
 import { recoverLegacyUpdateWork } from './update-work-recovery.js';
+import { dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
 import {
   normalizeMemory,
@@ -799,6 +800,14 @@ export class Controller implements RuntimeHost {
     if (this.closing) problem('The server is shutting down.', 503);
     this.pinLegacyWorkspaces();
     const task = required<Task>(this.store, 'tasks', taskId);
+    const resumed = this.requeueTask(task);
+    this.taskHistoryDirty = true;
+    this.changed();
+    this.startPersisted(resumed);
+    return resumed;
+  }
+
+  private requeueTask(task: Task, automaticRetryAttempts?: number): Task {
     if (!['stopped', 'interrupted', 'failed'].includes(task.status))
       problem('Only stopped, interrupted, or failed tasks can be resumed.', 409);
     if (this.store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status)).length >= 200)
@@ -820,19 +829,61 @@ export class Controller implements RuntimeHost {
     const settings = this.store.settings();
     if (!settings.demoMode && (!settings.model.modelId || !settings.model.baseUrl))
       problem('Connect a model before resuming.', 409);
-    this.updateTask(taskId, {
+    return this.store.patch<Task>('tasks', task.id, {
       status: 'queued',
       error: undefined,
       stopContext: undefined,
+      automaticRetryAttempts,
+      retryableModelFailure: undefined,
       completedAt: undefined,
       archivedAt: undefined,
       archiveReason: undefined,
       keepVisible: undefined,
+      updatedAt: now(),
     });
-    const resumed = required<Task>(this.store, 'tasks', taskId);
-    this.startPersisted(resumed);
-    return resumed;
   }
+
+  tickWork(): void {
+    if (this.closing || this.maintenance) return;
+    if (this.runtime) this.retryBlockedWork();
+    this.work.tick();
+  }
+
+  private retryBlockedWork(): void {
+    const works = this.store.list<WorkItem>('workItems');
+    for (const { work, tasks } of dueWorkTaskRetries(this.store, works, Date.now())) {
+      let queued: Task[];
+      this.store.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.work.activateForAutomaticRetry(work);
+        queued = tasks.map((task) =>
+          this.requeueTask(task, (task.automaticRetryAttempts ?? 0) + 1),
+        );
+        this.store.db.exec('COMMIT');
+      } catch (error) {
+        this.store.db.exec('ROLLBACK');
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status === 400 || status === 404 || status === 409 || status === 429) continue;
+        throw error;
+      }
+
+      this.taskHistoryDirty = true;
+      for (const task of queued) {
+        this.addActivity({
+          roomId: task.roomId,
+          botId: task.botId,
+          taskId: task.id,
+          kind: 'status',
+          title: 'Task queued for automatic retry',
+          detail: `Automatic retry ${task.automaticRetryAttempts} of 2. Continuing the same task with its saved conversation and operation records.`,
+          status: 'success',
+        });
+        this.startPersisted(task);
+      }
+      this.changed();
+    }
+  }
+
   proposeSkill(input: SkillInput, actor?: LearningActor): Skill {
     const skill = this.learning.proposeSkill(input, actor);
     this.changed();

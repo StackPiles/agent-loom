@@ -11,7 +11,7 @@ function reviewedAfter(reviewedAt: string | undefined, updatedAt: string): boole
   return Number.isFinite(review) && Number.isFinite(operation) && review >= operation;
 }
 
-function unresolved(operation: OperationRecord, work: WorkItem): boolean {
+export function operationNeedsReview(operation: OperationRecord, work: WorkItem): boolean {
   // A started effect may still finish, even after the owner reviewed earlier
   // results. A general work review cannot acknowledge an unknown mail delivery.
   if (operation.status === 'started') return true;
@@ -57,7 +57,7 @@ export function reconcileAutomaticTaskHistory(store: Store): boolean {
     const task = taskById.get(operation.taskId);
     const work = task ? taskWork(task) : undefined;
     // A sibling task's unresolved effect can change the same work's outcome.
-    if (work && unresolved(operation, work)) uncertainWorks.add(work.id);
+    if (work && operationNeedsReview(operation, work)) uncertainWorks.add(work.id);
   }
 
   const changes: { id: string; archivedAt?: string; archiveReason?: Task['archiveReason'] }[] = [];
