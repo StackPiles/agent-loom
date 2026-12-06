@@ -2,6 +2,7 @@ import { assertRoomWritable } from './room-state.js';
 import { z } from 'zod';
 import type { Bot, Memory, Room, Skill, Task } from '../shared/types.js';
 import {
+  LEARNING_VERSION_CONFLICT,
   learningVisible,
   memoryRevision,
   normalizeMemory,
@@ -198,8 +199,7 @@ export class LearningStore {
 
   private checkVersion(actual: number, expected: number): void {
     const baseVersion = version.parse(expected);
-    if (actual !== baseVersion)
-      problem('This item changed since it was read. Reload the latest version before saving.', 409);
+    if (actual !== baseVersion) problem(LEARNING_VERSION_CONFLICT, 409);
   }
 
   private checkBotEdit(

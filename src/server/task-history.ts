@@ -1,4 +1,5 @@
 import type { Approval, Task, WorkItem } from '../shared/types.js';
+import { LEARNING_VERSION_CONFLICT } from '../shared/learning.js';
 import type { OperationRecord } from './runtime/contract.js';
 import { Store, now } from './store.js';
 
@@ -24,8 +25,16 @@ export function operationNeedsReview(
     typeof operation.uncertainty?.reviewedAt === 'string' &&
     Number.isFinite(Date.parse(operation.uncertainty.reviewedAt));
   if (operation.uncertainty && !mailReviewed) return true;
-  if (operation.status === 'failed')
+  if (operation.status === 'failed') {
+    // A stale memory replacement is rejected by the version check before writing.
+    if (
+      operation.toolName === 'save_memory' &&
+      typeof operation.args.replacesId === 'string' &&
+      operation.result === LEARNING_VERSION_CONFLICT
+    )
+      return false;
     return !(reviewedAfter(work.reviewedAt, operation.updatedAt) || mailReviewed);
+  }
   return operation.status !== 'completed';
 }
 

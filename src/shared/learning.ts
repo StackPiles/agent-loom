@@ -2,6 +2,9 @@ import type { LearningActor, Memory, MemoryRevision, Skill, SkillRevision } from
 
 export type { LearningActor } from './types.js';
 
+export const LEARNING_VERSION_CONFLICT =
+  'This item changed since it was read. Reload the latest version before saving.';
+
 export interface MemoryInput {
   botId: string | null;
   content: string;
