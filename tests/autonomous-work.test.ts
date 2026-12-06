@@ -7,7 +7,8 @@ import { createApp } from '../src/server/app.js';
 import type { NewTask } from '../src/server/runtime/contract.js';
 import type { WakeupInput } from '../src/server/work.js';
 import { SUMMARY_BUDGET_FAILURE } from '../src/shared/context-recovery.js';
-import type { Bot, Room, Task } from '../src/shared/types.js';
+import { LEARNING_VERSION_CONFLICT } from '../src/shared/learning.js';
+import type { Bot, Memory, Room, Task } from '../src/shared/types.js';
 import {
   DEFAULT_AUTONOMOUS_WAKEUP_POLICY,
   type WorkItem,
@@ -561,6 +562,57 @@ test('automatic task recovery honors stops, uncertain operations and permanent e
   assert.equal(f.work(permanent.work.id).status, 'blocked');
   for (const { source } of [stopped, manual, uncertain, permanent])
     assert.equal(f.store.get<Task>('tasks', source.id)?.automaticRetryAttempts, undefined);
+});
+
+test('a stale memory replacement receipt lets the interrupted work and its teammate resume', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  const historical = f.task({ parentTaskId: source.id, botId: 'bot_nova' });
+  const sibling = f.task({ parentTaskId: source.id, botId: 'bot_nova' });
+  const memory = f.controller.saveMemory({ botId: historical.botId, content: 'Old fact' });
+  const replacement = {
+    botId: historical.botId,
+    replacesId: memory.id,
+    baseVersion: memory.version,
+  };
+  const current = f.controller.saveMemory({ ...replacement, content: 'Current fact' });
+  assert.throws(() => f.controller.saveMemory({ ...replacement, content: 'Stale edit' }), {
+    message: LEARNING_VERSION_CONFLICT,
+  });
+  assert.equal(f.store.get<Memory>('memories', memory.id)?.content, current.content);
+  const key = 'historical-memory-save';
+  f.controller.saveOperation({
+    key,
+    taskId: historical.id,
+    toolName: 'save_memory',
+    args: { replacesId: memory.id, baseVersion: memory.version },
+    status: 'failed',
+    result: 'Unknown memory write failure.',
+    updatedAt: new Date().toISOString(),
+  });
+  f.complete(historical.id);
+  f.controller.updateTask(source.id, { status: 'failed', error: SUMMARY_BUDGET_FAILURE });
+  f.advance(initial + 1);
+  f.controller.updateTask(sibling.id, {
+    status: 'failed',
+    error: 'This work is blocked. The owner must review it before it can continue.',
+  });
+
+  f.advance(initial + 60_001);
+  await f.tick();
+  assert.equal(f.work(work.id).status, 'blocked');
+
+  const receipt = f.controller.getOperation(key)!;
+  f.controller.saveOperation({ ...receipt, result: LEARNING_VERSION_CONFLICT });
+  await f.tick();
+  assert.equal(f.work(work.id).status, 'active');
+  for (const task of [source, sibling]) {
+    const resumed = f.store.get<Task>('tasks', task.id);
+    assert.equal(resumed?.status, 'queued');
+    assert.equal(resumed?.automaticRetryAttempts, 1);
+  }
+  assert.equal(f.controller.getOperation(key)?.status, 'failed');
+  assert.equal(f.store.get<Memory>('memories', memory.id)?.content, current.content);
 });
 
 test('a context hold preserves due reservations and other conversations keep working', async (t) => {
