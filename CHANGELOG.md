@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.4 — 2026-12-07
+
+- Deliver inbox replies, including images and the quoted notice, to the original task while it is still active. Bots keep working after notifying the owner. Replies to settled tasks retain the existing follow-up behavior.
+
 ## 0.23.3 — 2026-12-05
 
 - Save advanced inference settings, including context and output limits, temperature, reasoning and timeouts, when all unfinished room tasks are fully paused. Resumed requests use the saved configuration without replaying completed tools.

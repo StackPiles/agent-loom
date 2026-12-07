@@ -15,7 +15,7 @@ import {
   type TaskInput,
   type TaskInputResult,
 } from '../shared/task-inputs.js';
-import type { Message, Task } from '../shared/types.js';
+import type { Message, Task, NotificationReplyContext } from '../shared/types.js';
 
 export const taskInputSchema = z
   .object({
@@ -57,7 +57,7 @@ function fingerprint(store: Store, taskId: string, input: NewTaskInput): string 
   return store.secretFingerprint('task-input', hash.digest('hex'));
 }
 
-function acceptedInput(
+export function acceptedInput(
   store: Store,
   receipt: StoredTaskInput,
   taskId: string,
@@ -90,7 +90,7 @@ function acceptedInput(
 }
 
 /** Rechecked after attachment I/O, immediately before the atomic owner-message commit. */
-function assertAdmission(controller: Controller, taskId: string): Task {
+export function assertTaskInputAdmission(controller: Controller, taskId: string): Task {
   if (controller.maintenance)
     problem('Agent Loom is updating. Please wait for it to restart.', 503);
   if (controller.closing) problem('The server is shutting down.', 503);
@@ -115,20 +115,10 @@ function assertAdmission(controller: Controller, taskId: string): Task {
   )
     problem('The task belongs to a different workspace. Review it before continuing.', 409);
   controller.assertWorkTask(task.id, true);
-  const prior = controller.store
-    .list<TaskInput>('taskInputs')
-    .filter((item) => item.taskId === taskId);
-  if (prior.length >= TASK_INPUT_TOTAL_LIMIT)
-    problem(
-      'This task has reached its additional-instruction limit. Start a new request after reviewing its progress.',
-      429,
-    );
-  if (prior.filter((item) => item.status === 'pending').length >= TASK_INPUT_PENDING_LIMIT)
-    problem('This task already has too many instructions waiting to be delivered.', 429);
   return task;
 }
 
-function notifyRuntime(controller: Controller, input: TaskInput): void {
+export function notifyTaskInputRuntime(controller: Controller, input: TaskInput): void {
   if (input.status !== 'pending') return;
   try {
     controller.runtime?.notifyTaskInput?.(input.taskId);
@@ -138,6 +128,68 @@ function notifyRuntime(controller: Controller, input: TaskInput): void {
     controller.changed();
   }
   controller.supersedeTaskApprovals(input.taskId);
+}
+
+function nextInputSequence(store: Store, taskId: string): number {
+  const previous = store.list<TaskInput>('taskInputs').filter((item) => item.taskId === taskId);
+  if (previous.length >= TASK_INPUT_TOTAL_LIMIT)
+    problem(
+      'This task has reached its additional-instruction limit. Start a new request after reviewing its progress.',
+      429,
+    );
+  if (previous.filter((item) => item.status === 'pending').length >= TASK_INPUT_PENDING_LIMIT)
+    problem('This task already has too many instructions waiting to be delivered.', 429);
+  const sequence = Math.max(0, ...previous.map((item) => item.sequence)) + 1;
+  if (!Number.isSafeInteger(sequence) || sequence > TASK_INPUT_TOTAL_LIMIT)
+    problem(
+      'This task has invalid additional-instruction history. Review it before continuing.',
+      409,
+    );
+  return sequence;
+}
+
+// Called inside the admitting endpoint's savepoint, after attachment validation.
+export function saveTaskInput(
+  controller: Controller,
+  task: Task,
+  input: Pick<NewTaskInput, 'requestId' | 'body' | 'mode'>,
+  images: NonNullable<Message['attachments']>,
+  requestFingerprint: string,
+  notificationReply?: NotificationReplyContext,
+) {
+  const { store } = controller;
+  const inputId = 'taskinput_' + input.requestId.replaceAll('-', '');
+  if (store.get('taskInputs', inputId))
+    problem('This instruction request ID has already been used.', 409);
+  const sequence = nextInputSequence(store, task.id);
+  const message = controller.addMessage({
+    roomId: task.roomId,
+    authorType: 'user',
+    authorId: 'user',
+    body: input.body,
+    taskId: task.id,
+    taskInputId: inputId,
+    ...(notificationReply ? { notificationReply } : {}),
+    targetBotIds: [task.botId],
+    status: 'complete',
+    ...(images.length ? { attachments: images } : {}),
+  });
+  const receipt = store.put<StoredTaskInput>('taskInputs', {
+    id: inputId,
+    requestId: input.requestId,
+    taskId: task.id,
+    roomId: task.roomId,
+    botId: task.botId,
+    messageId: message.id,
+    sequence,
+    body: input.body,
+    mode: input.mode,
+    status: 'pending',
+    createdAt: now(),
+    requestFingerprint,
+    ...(images.length ? { inputImageIds: images.map((image) => image.id) } : {}),
+  });
+  return { message, input: receipt };
 }
 
 /** Persist an input before waking the active task; retries return this same receipt. */
@@ -155,11 +207,11 @@ export async function receiveTaskInput(
   const prior = store.get<StoredTaskInput>('taskInputs', inputId);
   if (prior) {
     const result = acceptedInput(store, prior, taskId, requestFingerprint);
-    notifyRuntime(controller, result.input);
+    notifyTaskInputRuntime(controller, result.input);
     return result;
   }
   const validate = () => {
-    const task = assertAdmission(controller, taskId);
+    const task = assertTaskInputAdmission(controller, taskId);
     const settings = store.settings();
     if (settings.demoMode)
       problem(
@@ -178,6 +230,7 @@ export async function receiveTaskInput(
     return task;
   };
   validate();
+  nextInputSequence(store, taskId);
   const saved = await saveChatImages(store.dataDir, input.images ?? [], store.settings().images);
   let result: TaskInputResult;
   let committed = false;
@@ -186,46 +239,20 @@ export async function receiveTaskInput(
     if (raced) {
       result = acceptedInput(store, raced, taskId, requestFingerprint);
       await saved.discard();
-      notifyRuntime(controller, result.input);
+      notifyTaskInputRuntime(controller, result.input);
       return result;
     }
     const task = validate();
     validateChatImageSizes(saved.images, store.settings().images);
-    const previous = store.list<TaskInput>('taskInputs').filter((item) => item.taskId === taskId);
-    const sequence = Math.max(0, ...previous.map((item) => item.sequence)) + 1;
-    if (!Number.isSafeInteger(sequence) || sequence > TASK_INPUT_TOTAL_LIMIT)
-      problem(
-        'This task has invalid additional-instruction history. Review it before continuing.',
-        409,
-      );
     store.db.exec('SAVEPOINT task_input');
     try {
-      const message = controller.addMessage({
-        roomId: task.roomId,
-        authorType: 'user',
-        authorId: 'user',
-        body: input.body,
-        taskId: task.id,
-        taskInputId: inputId,
-        targetBotIds: [task.botId],
-        status: 'complete',
-        ...(saved.images.length ? { attachments: saved.images } : {}),
-      });
-      const receipt = store.put<StoredTaskInput>('taskInputs', {
-        id: inputId,
-        requestId: input.requestId,
-        taskId: task.id,
-        roomId: task.roomId,
-        botId: task.botId,
-        messageId: message.id,
-        sequence,
-        body: input.body,
-        mode: input.mode,
-        status: 'pending',
-        createdAt: now(),
+      const { message, input: receipt } = saveTaskInput(
+        controller,
+        task,
+        input,
+        saved.images,
         requestFingerprint,
-        ...(saved.images.length ? { inputImageIds: saved.images.map((image) => image.id) } : {}),
-      });
+      );
       store.db.exec('RELEASE SAVEPOINT task_input');
       committed = true;
       result = { input: publicTaskInput(receipt), message, duplicate: false };
@@ -238,7 +265,7 @@ export async function receiveTaskInput(
     if (!committed) await saved.discard();
     throw error;
   }
-  notifyRuntime(controller, result.input);
+  notifyTaskInputRuntime(controller, result.input);
   controller.changed();
   return result;
 }

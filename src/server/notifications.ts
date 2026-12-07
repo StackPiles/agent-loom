@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type {
   Bot,
@@ -21,6 +21,14 @@ import {
 } from '../shared/notifications.js';
 import { IMAGE_INPUT_LIMITS } from '../shared/image-inputs.js';
 import { modelImageInputEnabled } from '../shared/model-settings.js';
+import { canAcceptTaskInput } from '../shared/task-inputs.js';
+import {
+  acceptedInput,
+  assertTaskInputAdmission,
+  notifyTaskInputRuntime,
+  saveTaskInput,
+  type StoredTaskInput,
+} from './task-inputs.js';
 import { chatImageUploadSchema, saveChatImages, validateChatImageSizes } from './chat-images.js';
 import type { Controller } from './controller.js';
 import type { OperationRecord } from './runtime/contract.js';
@@ -126,12 +134,13 @@ function notificationContext(store: Store, notification: Notification) {
 }
 
 function acceptedReply(
-  store: Store,
+  controller: Controller,
   receipt: OperationRecord,
   notificationId: string,
   input: NotificationReplyInput,
   requestFingerprint: string,
 ): NotificationReplyResult {
+  const { store } = controller;
   if (
     receipt.toolName !== 'reply_to_notification' ||
     receipt.status !== 'completed' ||
@@ -155,6 +164,32 @@ function acceptedReply(
       : undefined;
   const task =
     typeof recorded?.taskId === 'string' ? store.get<Task>('tasks', recorded.taskId) : undefined;
+  const notification = store.get<Notification>('notifications', notificationId);
+  if (message?.taskInputId) {
+    const instruction = store.get<StoredTaskInput>('taskInputs', message.taskInputId);
+    if (
+      !task ||
+      !instruction ||
+      !notification ||
+      receipt.taskId !== task.id ||
+      !isNotificationReplyContext(message.notificationReply) ||
+      message.notificationReply.notificationId !== notificationId ||
+      message.notificationReply.botId !== task.botId ||
+      message.notificationReply.roomId !== task.roomId ||
+      notification.taskId !== task.id ||
+      instruction.messageId !== message.id ||
+      message.body !== input.body ||
+      message.notificationReply.taskId !== task.id ||
+      (message.attachments?.length ?? 0) !== (input.images?.length ?? 0)
+    )
+      problem(
+        'The previously accepted reply is no longer complete. Review the original room.',
+        409,
+      );
+    const existing = acceptedInput(store, instruction, task.id, requestFingerprint);
+    notifyTaskInputRuntime(controller, existing.input);
+    return { message, tasks: [task], notification, duplicate: true };
+  }
   if (
     !message ||
     !task ||
@@ -186,7 +221,6 @@ function acceptedReply(
     )
   )
     problem('The previously accepted reply is no longer complete. Review the original room.', 409);
-  const notification = store.get<Notification>('notifications', notificationId);
   if (!notification)
     problem('The reply was accepted, but its original notification is no longer available.', 409);
   return { message, tasks: [task], notification, duplicate: true };
@@ -262,7 +296,7 @@ export async function replyToNotification(
   const key = `notification-reply:${notificationId}:${input.requestId}`;
   const requestFingerprint = fingerprint(store, notificationId, input);
   const receipt = store.get<OperationRecord>('operations', key);
-  if (receipt) return acceptedReply(store, receipt, notificationId, input, requestFingerprint);
+  if (receipt) return acceptedReply(controller, receipt, notificationId, input, requestFingerprint);
   const initial = prepareReply(controller, notificationId, input);
   const saved = await saveChatImages(store.dataDir, input.images ?? [], store.settings().images);
   let result: NotificationReplyResult;
@@ -270,7 +304,7 @@ export async function replyToNotification(
   try {
     const raced = store.get<OperationRecord>('operations', key);
     if (raced) {
-      result = acceptedReply(store, raced, notificationId, input, requestFingerprint);
+      result = acceptedReply(controller, raced, notificationId, input, requestFingerprint);
       await saved.discard();
       return result;
     }
@@ -279,28 +313,52 @@ export async function replyToNotification(
     if (JSON.stringify(current) !== JSON.stringify(initial))
       problem('This notification changed while its images were being saved. Review it again.', 409);
     const { context } = current;
+    // Choose the route after attachment I/O. The original task may have finished
+    // while the upload was in flight, or a different task may now own its room.
+    const sourceTask = context.taskId ? store.get<Task>('tasks', context.taskId) : undefined;
+    const steer =
+      sourceTask &&
+      !sourceTask.stopContext &&
+      canAcceptTaskInput(sourceTask) &&
+      !store.settings().demoMode;
     // No asynchronous work may run inside this savepoint. A task can observe
     // only a committed message, its image records and receipt, or no work after rollback.
     store.db.exec('SAVEPOINT notification_reply');
     try {
-      const message = controller.addMessage({
-        roomId: context.roomId,
-        authorType: 'user',
-        authorId: 'user',
-        body: input.body,
-        targetBotIds: [context.botId],
-        notificationReply: context,
-        status: 'complete',
-        ...(saved.images.length ? { attachments: saved.images } : {}),
+      let message: Message;
+      let task: Task;
+      if (steer) {
+        task = assertTaskInputAdmission(controller, sourceTask.id);
+        message = saveTaskInput(
+          controller,
+          task,
+          { requestId: randomUUID(), body: input.body, mode: 'boundary' },
+          saved.images,
+          requestFingerprint,
+          context,
+        ).message;
+      } else {
+        message = controller.addMessage({
+          roomId: context.roomId,
+          authorType: 'user',
+          authorId: 'user',
+          body: input.body,
+          targetBotIds: [context.botId],
+          notificationReply: context,
+          status: 'complete',
+          ...(saved.images.length ? { attachments: saved.images } : {}),
+        });
+        task = controller.enqueueTask({
+          roomId: context.roomId,
+          botId: context.botId,
+          prompt: replyPrompt(input),
+          notificationReply: context,
+          ...(saved.images.length ? { inputImageIds: saved.images.map((image) => image.id) } : {}),
+        });
+      }
+      const updated = store.patch<Notification>('notifications', notificationId, {
+        read: true,
       });
-      const task = controller.enqueueTask({
-        roomId: context.roomId,
-        botId: context.botId,
-        prompt: replyPrompt(input),
-        notificationReply: context,
-        ...(saved.images.length ? { inputImageIds: saved.images.map((image) => image.id) } : {}),
-      });
-      const updated = store.patch<Notification>('notifications', notificationId, { read: true });
       store.put('operations', {
         id: key,
         key,
@@ -322,6 +380,10 @@ export async function replyToNotification(
   } catch (error) {
     if (!committed) await saved.discard();
     throw error;
+  }
+  if (result.message.taskInputId) {
+    const instruction = required<StoredTaskInput>(store, 'taskInputs', result.message.taskInputId);
+    notifyTaskInputRuntime(controller, instruction);
   }
   controller.changed();
   return result;
