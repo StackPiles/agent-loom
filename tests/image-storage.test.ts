@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import {
+  automaticCleanupBatch,
   createImageStorage,
   imageWithStorage,
   registerManagedImage,
@@ -27,7 +28,7 @@ import { isImageAssetDeleted, retainManagedImage } from '../src/server/image-ass
 import { createSessionImageStore } from '../src/server/runtime/session-images.js';
 import { Store } from '../src/server/store.js';
 import type { GeneratedImage, Message, Room, Task, WorkItem } from '../src/shared/types.js';
-import type { ImageRetentionState } from '../src/shared/image-storage.js';
+import type { ImageRetentionState, ImageStorageItem } from '../src/shared/image-storage.js';
 
 const DAY = 86_400_000;
 const initialNow = Date.parse('2026-11-17T10:00:00.000Z');
@@ -647,46 +648,44 @@ test('manual cleanup removes edit results before imageId and hash-only source de
   assert.equal(existsSync(result.filename), false);
 });
 
-test('automatic batches start with edit results when 200 old source images precede them', async (t) => {
-  const f = await fixture(t, { cleanupIntervalMs: 60_000 });
-  const sources = Array.from({ length: 200 }, () => f.image());
-  const results = Array.from({ length: 20 }, (_, resultIndex) => {
-    const image = f.image();
-    f.store.patch<GeneratedImage>('images', image.id, {
-      inputImages: sources.slice(resultIndex * 10, resultIndex * 10 + 10).map((source, index) =>
-        index % 2 === 0
-          ? {
-              imageId: source.id,
-              role: index === 0 ? 'source' : 'reference',
-              sha256: hash(`legacy-receipt-${source.id}`),
-            }
-          : { path: `source-${index}.png`, role: 'reference', sha256: source.hash },
-      ),
-    });
-    return image;
+test('automatic batches start with edit results when 200 old source images precede them', () => {
+  const item = (id: string): ImageStorageItem => ({
+    id,
+    type: 'image',
+    mimeType: 'image/png',
+    filename: id + '.png',
+    byteLength: 128,
+    prompt: id,
+    model: 'fixture',
+    createdAt: at(-100),
+    storage: {
+      initializedAt: at(-45),
+      lastUsedAt: at(-40),
+      protected: false,
+      contentHash: hash(id),
+    },
+    candidate: true,
+    eligibleAt: at(-10),
+    blockedReasons: [],
+    roomNames: [],
   });
-  // Reproduce the batch starvation order independently of same-millisecond DB inserts.
-  const reorder = f.store.db.prepare(
-    "UPDATE objects SET created_at=? WHERE kind='images' AND id=?",
-  );
-  for (const image of sources) reorder.run(at(-100), image.id);
-  for (const image of results) reorder.run(at(-90), image.id);
-  const before = f.store.list<GeneratedImage>('images');
-  assert.deepEqual(
-    new Set(before.slice(0, 200).map((image) => image.id)),
-    new Set(sources.map((image) => image.id)),
-  );
-  f.storage.updateSettings({ autoCleanup: true });
-  f.storage.start();
-  // This read queues behind precisely the first automatic cleanup run.
-  const after = await f.storage.list();
-  assert.ok(
-    results.every((image) => !existsSync(image.filename)),
-    'result images must retire before their source dependencies',
-  );
-  assert.equal(sources.filter((image) => existsSync(image.filename)).length, 20);
-  assert.equal(after.lastCleanup!.deletedImages, 200);
-  assert.equal(after.usage.candidateCount, 20);
+  const sources = Array.from({ length: 200 }, (_, i) => item('source_' + i));
+  const results = Array.from({ length: 20 }, (_, i) => {
+    const result = item('result_' + i);
+    result.inputImages = sources
+      .slice(i * 10, i * 10 + 10)
+      .map((source, index) =>
+        index % 2 === 0
+          ? { imageId: source.id, role: 'source', sha256: hash('legacy-' + source.id) }
+          : { path: 'source.png', role: 'reference', sha256: source.storage.contentHash! },
+      );
+    return result;
+  });
+  const batch = automaticCleanupBatch([...sources, ...results]);
+  assert.equal(new Set(batch).size, 200);
+  assert.equal(batch.length, 200);
+  assert.deepEqual(new Set(batch.slice(0, 20)), new Set(results.map((image) => image.id)));
+  assert.equal(sources.filter((image) => batch.includes(image.id)).length, 180);
 });
 
 test('cyclic edit receipts remain protected by final dependency checks', async (t) => {

@@ -290,6 +290,12 @@ function cleanupOrder(images: readonly ImageStorageItem[]): ImageStorageItem[] {
   return ordered;
 }
 
+export function automaticCleanupBatch(images: readonly ImageStorageItem[]): string[] {
+  return cleanupOrder(images)
+    .slice(0, 200)
+    .map((image) => image.id);
+}
+
 type RetentionRecord = ImageRetentionState & { id: string };
 type Signature = Pick<Stats, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'ctimeMs'>;
 interface VerifiedFile {
@@ -922,9 +928,7 @@ export function createImageStorage(options: ImageStorageOptions) {
           }
           if (options.isPaused?.() || !settings(store).autoCleanup) return;
           const current = await inspect();
-          const ids = cleanupOrder(current.images)
-            .slice(0, 200)
-            .map((image) => image.id);
+          const ids = automaticCleanupBatch(current.images);
           if (ids.length) await cleanup(ids, true);
         }).catch(() => {});
       };
