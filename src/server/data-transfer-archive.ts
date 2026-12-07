@@ -1207,7 +1207,10 @@ function validateNotificationMetadata(
     invalid();
 }
 
-async function inspectDatabase(dataDir: string, platform: string): Promise<DatabaseInfo> {
+export async function inspectArchiveDatabase(
+  dataDir: string,
+  platform: string,
+): Promise<DatabaseInfo> {
   const key = await readPrivateFile(path.join(dataDir, 'secret.key'), 32);
   if (key.length !== 32) reject('The archive must contain the original 32-byte encryption key.');
   const dbFile = path.join(dataDir, 'loom.sqlite');
@@ -1487,7 +1490,7 @@ async function collectSource(
   const rootStat = await lstat(dataDir);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink())
     reject('Choose the actual Loom data directory, not a symbolic link.');
-  const database = await inspectDatabase(dataDir, platform);
+  const database = await inspectArchiveDatabase(dataDir, platform);
   const warnings = new WarningList();
   const entries: Entry[] = [];
   const files = new Map<string, SourceFile>();
@@ -2463,7 +2466,7 @@ export async function importDataArchive(options: {
     const compressed = path.join(temporaryDirectory, 'authenticated.gz');
     await decryptArchive(archivePath, compressed, options.password);
     const manifest = await extractArchive(compressed, stagingDir);
-    const database = await inspectDatabase(stagingDir, manifest.platform);
+    const database = await inspectArchiveDatabase(stagingDir, manifest.platform);
     for (const root of database.workspaces) rebasedPath(root, manifest, destinationDataDir);
     const warnings = new WarningList();
     for (const warning of manifest.warnings) warnings.add(warning);
