@@ -373,10 +373,21 @@ export class TaskInputControl {
         fingerprint: fingerprint(input),
         ...(reason ? { reason } : {}),
       };
+      const question = this.context.host
+        .getSnapshot()
+        .messages.find(
+          (message) =>
+            message.id === input.messageId &&
+            message.taskId === input.taskId &&
+            message.authorType === 'user',
+        )?.notificationReply;
       const content: Array<TextContent | ImageContent> = [
         {
           type: 'text',
           text: [
+            question
+              ? `The owner is replying to this notification from the current task (quoted context): ${JSON.stringify({ title: question.title, body: question.body })}`
+              : '',
             'Additional instruction from the human owner for this same task:',
             input.body || 'Please examine the attached images for the current task.',
             'Continue the existing task using this instruction. Preserve completed work and operation receipts; do not restart or repeat completed effects. Existing tool permissions still apply.',

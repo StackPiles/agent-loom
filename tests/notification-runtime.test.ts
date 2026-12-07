@@ -243,13 +243,14 @@ type ModelRequest = { messages: Array<{ role: string; content: string | unknown[
 const imageData =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQcPj/HwAEQgJfMvKOtQAAAABJRU5ErkJggg==';
 
-async function modelFixture(t: TestContext) {
+async function modelFixture(t: TestContext, firstResponseGate?: Promise<void>) {
   const dataDir = await mkdtemp(join(tmpdir(), 'loom-notification-pi-'));
   const requests: ModelRequest[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    if (requests.length === 1 && firstResponseGate) await firstResponseGate;
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const base = {
       id: `notification-fixture-${requests.length}`,
@@ -543,5 +544,65 @@ test(
     assert.equal(f.host.getSnapshot().notifications.length, 0);
     assert.equal(f.host.getSnapshot().skills.length, 0);
     assert.equal(f.host.getSnapshot().tasks.length, 1);
+  },
+);
+
+test(
+  'an inbox reply during model execution delivers the quote, reply and image to the original task exactly once',
+  { timeout: 30_000 },
+  async (t) => {
+    const gate = Promise.withResolvers<void>();
+    const f = await modelFixture(t, gate.promise);
+    f.store.put('settings', {
+      ...f.store.settings(),
+      id: 'main',
+      model: { ...f.store.settings().model, imageInput: true },
+    });
+    const task = f.host.enqueueTask({
+      roomId: 'room_lounge',
+      botId: 'bot_aster',
+      kind: 'automation',
+      prompt: 'Draft a short itinerary.',
+    });
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!f.requests.length) {
+        assert.ok(Date.now() < deadline, 'the original model request should start');
+        await delay(10);
+      }
+      const notice = f.host.notify({
+        roomId: task.roomId,
+        taskId: task.id,
+        senderBotId: task.botId,
+        title: 'Route options',
+        body: 'ORIGINAL_ROUTE_NOTICE',
+      });
+      const send = () => f.call(`/api/notifications/${notice.id}/reply`, payload);
+      const payload = {
+        body: 'Choose destination B.',
+        requestId: randomUUID(),
+        images: [{ filename: 'route.png', mimeType: 'image/png', data: imageData }],
+      };
+      const [first, retry] = await Promise.all([send(), send()]);
+      for (const response of [first, retry]) {
+        assert.equal(response.statusCode, 200, response.body);
+        const result = response.json<NotificationReplyResult>();
+        assert.equal(result.tasks[0].id, task.id);
+        assert.equal(result.message.taskId, task.id);
+        assert.equal(result.message.notificationReply?.notificationId, notice.id);
+        assert.ok(result.message.taskInputId);
+      }
+      assert.equal(f.store.list('taskInputs').length, 1);
+      gate.resolve();
+      assert.equal((await waitForTask(f.host, task.id)).status, 'completed');
+      assert.equal(f.requests.length, 2);
+      const messages = JSON.stringify(f.requests[1].messages);
+      for (const expected of [payload.body, notice.body, task.prompt, imageData])
+        assert.ok(messages.includes(expected), expected);
+      assert.equal((await send()).json<NotificationReplyResult>().duplicate, true);
+      assert.equal(f.store.list<Task>('tasks').filter((t) => t.id !== f.sourceTask.id).length, 1);
+    } finally {
+      gate.resolve();
+    }
   },
 );
