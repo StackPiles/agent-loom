@@ -23,7 +23,7 @@ npm run build
 
 `npm run check` checks client types, builds the production client and server (including server type checking), runs the full test suite and starts the built application for its smoke test. Tests must use isolated temporary data and deterministic model fixtures. They must not require a paid API, download a model, send messages to other people, or modify a developer's actual workspace.
 
-PRs build and smoke-test on Linux, Windows and macOS. Linux runs every test. Windows and macOS also run every suite except the reviewed simulated-DOM and server-rendering UI suites listed in `scripts/test.mjs`. New test files default to all platforms. On a main push, CI can reuse both desktop results from the merged PR when their successful jobs checked out the same merge tree with the expected parents. Direct pushes, changed trees and missing verification run all three platform jobs. Linux, real Chrome and the container run on every main push.
+PRs build and smoke-test on Linux, Windows and macOS. Linux runs every test. Windows and macOS also run every suite except the reviewed simulated UI, in-memory logic and stubbed transport suites listed in `scripts/test.mjs`. New test files default to all platforms. On a main push, CI can reuse both desktop results from the merged PR when their successful jobs checked out the same merge tree with the expected parents. Direct pushes, changed trees and missing verification run all three platform jobs. Linux, real Chrome and the container run on every main push.
 
 ## Before a pull request
 

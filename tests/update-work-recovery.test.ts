@@ -561,9 +561,12 @@ for (const [category, cases] of [
   ['unresolved effects and sibling failures', safetyCases],
 ] as const) {
   test(`legacy recovery preserves ${category}`, async (t) => {
+    const f = await fixture(t);
     for (const [name, mutate] of cases)
-      await t.test(name, async (t) => {
-        const f = await fixture(t);
+      await t.test(name, (t) => {
+        // Refusal cases change only records and must never reach the repair transaction.
+        f.store.db.exec('SAVEPOINT refusal_case');
+        t.after(() => f.store.db.exec('ROLLBACK TO refusal_case; RELEASE refusal_case'));
         mutate(f);
         const workBefore = f.store.get('workItems', f.work.id);
         const before = f.relatedState();

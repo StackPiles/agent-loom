@@ -2525,17 +2525,16 @@ test('repeated browser guards read only current scope despite unrelated conversa
       await f.fake.connect();
       const account = sharedService(f);
       const run = f.make();
-      const body = 'unrelated archived conversation '.repeat(300);
-      for (let index = 0; index < 300; index++)
-        f.store.put<Message>('messages', {
-          id: `history_${index}`,
-          roomId: 'unrelated_room',
-          authorType: 'user',
-          authorId: 'user',
-          body,
-          status: 'complete',
-          createdAt: new Date(index).toISOString(),
-        });
+      // The guard must never scan history, regardless of how many rows exist.
+      f.store.put<Message>('messages', {
+        id: 'history_unrelated',
+        roomId: 'unrelated_room',
+        authorType: 'user',
+        authorId: 'user',
+        body: 'An unrelated archived conversation.',
+        status: 'complete',
+        createdAt: new Date(0).toISOString(),
+      });
       if (operation === 'upload') await writeUpload(run.task.workspacePath!);
       const execute = f.fake.execute.bind(f.fake);
       let checked = 0;

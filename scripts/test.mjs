@@ -1,9 +1,25 @@
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-// These suites use a simulated DOM or server rendering and mock host capabilities.
+// These suites exercise simulated UI, in-memory logic, or stubbed transports.
 // CI runs them once on Ubuntu. New suites run on every host until reviewed.
-const simulatedUi = new Set([
+const hostIndependent = new Set([
+  'browser-credential.test.ts',
+  'browser-peer-input.test.ts',
+  'chat-scroll.test.ts',
+  'ci-platforms.test.ts',
+  'context-compaction.test.ts',
+  'image-budget.test.ts',
+  'mail-context.test.ts',
+  'mail-errors.test.ts',
+  'message-context.test.ts',
+  'model-context-budget.test.ts',
+  'reasoning-context.test.ts',
+  'room-boundary-scheduler.test.ts',
+  'runtime-priority.test.ts',
+  'service-login.test.ts',
+  'session-memory.test.ts',
+  'update-ipc.test.ts',
   'automation-workspace-ui.test.tsx',
   'autonomous-work-ui.test.tsx',
   'avatar-ui.test.tsx',
@@ -49,7 +65,7 @@ const hostSpecific = args[0] === '--host-specific';
 // Enumerate explicitly so the same command works in Windows cmd and POSIX shells.
 const files = readdirSync('tests')
   .filter((name) => /\.test\.tsx?$/.test(name))
-  .filter((name) => !hostSpecific || !simulatedUi.has(name))
+  .filter((name) => !hostSpecific || !hostIndependent.has(name))
   .sort()
   .map((name) => `tests/${name}`);
 if (!files.length) throw new Error('No test files found.');
