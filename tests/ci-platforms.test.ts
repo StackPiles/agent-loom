@@ -26,7 +26,12 @@ function fixture() {
   const jobs = desktop.map((os) => ({
     name: `Node 24 / ${os}`,
     conclusion: 'success',
-    steps: [`Check out refs/pull/6/merge at ${merge}`, 'Run npm run check'].map((name) => ({
+    steps: [
+      `Check out refs/pull/6/merge at ${merge}`,
+      'Run npm run check:build',
+      'Run platform tests',
+      'Run npm run smoke',
+    ].map((name) => ({
       name,
       conclusion: 'success',
     })),

@@ -1,12 +1,61 @@
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
+// These suites use a simulated DOM or server rendering and mock host capabilities.
+// CI runs them once on Ubuntu. New suites run on every host until reviewed.
+const simulatedUi = new Set([
+  'automation-workspace-ui.test.tsx',
+  'autonomous-work-ui.test.tsx',
+  'avatar-ui.test.tsx',
+  'bot-browser-ui.test.tsx',
+  'browser-ui.test.tsx',
+  'chat-image-ui.test.tsx',
+  'chat-scroll-send.test.tsx',
+  'data-transfer-ui.test.tsx',
+  'dismissal-ui.test.tsx',
+  'generation-ui.test.tsx',
+  'global-approvals.test.tsx',
+  'image-test-ui.test.tsx',
+  'inbox-ui.test.tsx',
+  'layout-ui.test.tsx',
+  'learning-ui.test.tsx',
+  'mail-accounts-ui.test.tsx',
+  'mail-settings-ui.test.tsx',
+  'markdown-output.test.tsx',
+  'model-picker-ui.test.tsx',
+  'prompt-ui.test.tsx',
+  'room-attention.test.tsx',
+  'room-header-ui.test.tsx',
+  'run-status.test.tsx',
+  'schedule-ui.test.tsx',
+  'scheduling-ui.test.tsx',
+  'service-accounts-ui.test.tsx',
+  'settings.test.tsx',
+  'storage-settings-ui.test.tsx',
+  'task-diagnostics.test.tsx',
+  'task-history-ui.test.tsx',
+  'task-recovery-ui.test.tsx',
+  'task-steering-ui.test.tsx',
+  'ui.test.tsx',
+  'update-ui.test.tsx',
+  'work-completion-ui.test.tsx',
+  'workspace-ui.test.tsx',
+]);
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length && args[0] !== '--host-specific'))
+  throw new Error('Expected no argument or --host-specific.');
+const hostSpecific = args[0] === '--host-specific';
+
 // Enumerate explicitly so the same command works in Windows cmd and POSIX shells.
 const files = readdirSync('tests')
   .filter((name) => /\.test\.tsx?$/.test(name))
+  .filter((name) => !hostSpecific || !simulatedUi.has(name))
   .sort()
   .map((name) => `tests/${name}`);
 if (!files.length) throw new Error('No test files found.');
+console.log(
+  `Running ${files.length} test files (${hostSpecific ? 'host coverage' : 'full suite'}).`,
+);
 const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...files], {
   stdio: 'inherit',
 });

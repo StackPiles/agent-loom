@@ -15,7 +15,8 @@
     "start": "node --env-file-if-exists=.env scripts/start.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "node scripts/test.mjs",
-    "check": "tsc --noEmit && npm run build && npm test && npm run smoke",
+    "check:build": "tsc --noEmit && npm run build",
+    "check": "npm run check:build && npm test && npm run smoke",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "smoke": "node scripts/smoke.mjs"

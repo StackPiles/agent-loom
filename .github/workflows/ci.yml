@@ -55,7 +55,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run check
+      - run: npm run check:build
+      - name: Run platform tests
+        run: ${{ runner.os == 'Linux' && 'npm test' || 'node scripts/test.mjs --host-specific' }}
+      - run: npm run smoke
 
   chrome-smoke:
     name: Real Chrome / Ubuntu 24.04

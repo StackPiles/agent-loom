@@ -39,7 +39,13 @@ export async function selectPlatforms({ repo, sha, before, get }) {
     const prefix = `Check out refs/pull/${pr.number}/merge at `;
     const tested = full.slice(1).map((os) => {
       const job = jobs.find((j) => j.name === `Node 24 / ${os}` && j.conclusion === 'success');
-      if (!job?.steps.some((s) => s.name === 'Run npm run check' && s.conclusion === 'success'))
+      const requiredSteps = ['Run npm run check:build', 'Run platform tests', 'Run npm run smoke'];
+      if (
+        !job ||
+        !requiredSteps.every((name) =>
+          job.steps.some((s) => s.name === name && s.conclusion === 'success'),
+        )
+      )
         return;
       const step = job.steps.find((s) => s.name.startsWith(prefix) && s.conclusion === 'success');
       return step?.name.slice(prefix.length);

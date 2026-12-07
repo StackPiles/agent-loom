@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  copyFile,
   mkdtemp,
   mkdir,
   writeFile,
@@ -49,6 +50,7 @@ import type { TaskStopContext } from '../src/shared/task-interruption.js';
 import {
   exportDataArchive,
   importDataArchive,
+  inspectArchiveDatabase,
   DATA_TRANSFER_MAX_EXPANDED_BYTES,
   DATA_TRANSFER_MAX_FILES,
   DATA_TRANSFER_MAX_MANIFEST_BYTES,
@@ -783,6 +785,31 @@ async function mutateDatabase(f: Fixture, capsule: Capsule, mutate: (db: Databas
   capsule.manifest.entries.find((entry) => entry.path === 'data/loom.sqlite')!.size =
     capsule.bodies[index]!.length;
 }
+// Record variants differ only in SQLite content. Exercise the same inspector
+// called after extraction, with an independent copy of the database each time.
+async function rejectedDatabaseChange(
+  f: Fixture,
+  expected: RegExp,
+  change: (db: DatabaseSync) => void,
+) {
+  const staging = path.join(f.root, 'record-inspection');
+  await mkdir(staging, { recursive: true });
+  for (const file of ['loom.sqlite', 'secret.key'])
+    await copyFile(path.join(f.source, file), path.join(staging, file));
+  const db = new DatabaseSync(path.join(staging, 'loom.sqlite'));
+  try {
+    change(db);
+  } finally {
+    db.close();
+  }
+  await assert.rejects(inspectArchiveDatabase(staging, process.platform), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal((error as Error & { statusCode?: number }).statusCode, 400);
+    assert.match(error.message, expected);
+    assert.ok(!error.message.includes(SECRET));
+    return true;
+  });
+}
 async function rejectedImport(f: Fixture, filename: string, expression: RegExp, statusCode = 400) {
   await assert.rejects(importFixture(f, filename), (error: unknown) => {
     assert.ok(error instanceof Error);
@@ -1359,16 +1386,12 @@ test('task history timestamps reject malformed archives while legacy omission re
     '2030-02-30T08:00:00.000Z',
     '2030-01-15T08:00:00',
   ]) {
-    const capsule = structuredClone(baseline);
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /task history timestamp/, (db) => {
       const task = saved(db, 'tasks', 'task_fixture')!;
       db.prepare("UPDATE objects SET data=? WHERE kind='tasks' AND id='task_fixture'").run(
         JSON.stringify({ ...task, archivedAt }),
       );
     });
-    const filename = path.join(f.root, 'invalid-task-history.loom');
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /task history timestamp/);
   }
   const legacy = structuredClone(baseline);
   await mutateDatabase(f, legacy, (db) => {
@@ -1393,8 +1416,6 @@ test('task history timestamps reject malformed archives while legacy omission re
 
 test('task history metadata rejects invalid enums and non-boolean visibility without coercion', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
   for (const patch of [
     { archiveReason: 'work_paused' },
     { archiveReason: ['work_completed'] },
@@ -1407,16 +1428,12 @@ test('task history metadata rejects invalid enums and non-boolean visibility wit
     { keepVisible: [] },
     { keepVisible: {} },
   ]) {
-    const capsule = structuredClone(baseline);
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid task history metadata/, (db) => {
       const task = saved(db, 'tasks', 'task_fixture')!;
       db.prepare("UPDATE objects SET data=? WHERE kind='tasks' AND id='task_fixture'").run(
         JSON.stringify({ ...task, ...patch }),
       );
     });
-    const filename = path.join(f.root, 'invalid-task-history-metadata.loom');
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid task history metadata/);
   }
 });
 
@@ -1488,11 +1505,9 @@ test('completion provenance and full deferred work survive transfer and snapshot
   }
 });
 
-test('import rejects malformed stop provenance and conflicting owner or work identities', async (t) => {
+test('archive database inspection rejects malformed stop provenance and conflicting owner or work identities', async (t) => {
   const f = await fixture(t);
   const { stopContext } = addCompletionFixture(f);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
   for (const stop of [
     null,
     [],
@@ -1507,24 +1522,18 @@ test('import rejects malformed stop provenance and conflicting owner or work ide
     { ...stopContext, detail: 'x'.repeat(4001) },
     { ...stopContext, trusted: true },
   ]) {
-    const capsule = structuredClone(baseline);
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid task stop metadata/, (db) => {
       const task = saved(db, 'tasks', 'task_completion_stopped')!;
       db.prepare(
         "UPDATE objects SET data=? WHERE kind='tasks' AND id='task_completion_stopped'",
       ).run(JSON.stringify({ ...task, stopContext: stop }));
     });
-    const filename = path.join(f.root, 'invalid-stop-provenance.loom');
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid task stop metadata/);
   }
 });
 
-test('import rejects malformed completion reviews, cross-work references and dispatch markers', async (t) => {
+test('archive database inspection rejects malformed completion reviews, cross-work references and dispatch markers', async (t) => {
   const f = await fixture(t);
   const { review } = addCompletionFixture(f);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
   for (const invalid of [
     null,
     [],
@@ -1552,24 +1561,18 @@ test('import rejects malformed completion reviews, cross-work references and dis
       ),
     },
   ]) {
-    const capsule = structuredClone(baseline);
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid work completion metadata/, (db) => {
       const work = saved(db, 'workItems', 'work_fixture')!;
       db.prepare("UPDATE objects SET data=? WHERE kind='workItems' AND id='work_fixture'").run(
         JSON.stringify({ ...work, completionReview: invalid }),
       );
     });
-    const filename = path.join(f.root, 'invalid-completion-review.loom');
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid work completion metadata/);
   }
 });
 
-test('import validates deferred backlog contents and their original work scope', async (t) => {
+test('archive database inspection validates deferred backlog contents and their original work scope', async (t) => {
   const f = await fixture(t);
   const { deferred } = addCompletionFixture(f);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
   for (const patch of [
     { deferredFromWorkId: 'work_completion_followup' },
     { deferredFromWorkId: null },
@@ -1589,16 +1592,12 @@ test('import validates deferred backlog contents and their original work scope',
       ],
     },
   ]) {
-    const capsule = structuredClone(baseline);
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid work completion metadata/, (db) => {
       const work = saved(db, 'workItems', 'work_completion_followup')!;
       db.prepare(
         "UPDATE objects SET data=? WHERE kind='workItems' AND id='work_completion_followup'",
       ).run(JSON.stringify({ ...work, ...patch }));
     });
-    const filename = path.join(f.root, 'invalid-completion-followup.loom');
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid work completion metadata/);
   }
 });
 
@@ -1737,8 +1736,7 @@ test('import rejects malformed service assignments and scopes while retaining in
     { roomId: '' },
     { roomId: ' room_lounge ' },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid service (?:sharing assignments|room scope)/, (db) => {
       const record = saved(db, 'serviceAccounts', SHARED_SERVICE.id)!;
       db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
         JSON.stringify({ ...record, ...patch }),
@@ -1746,8 +1744,6 @@ test('import rejects malformed service assignments and scopes while retaining in
         SHARED_SERVICE.id,
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid service (?:sharing assignments|room scope)/);
   }
   const legacy = structuredClone(baseline) as Capsule;
   await mutateDatabase(f, legacy, (db) => {
@@ -1779,11 +1775,8 @@ test('import rejects malformed service assignments and scopes while retaining in
   }
 });
 
-test('import refuses invalid bot browser bindings and browser pool limits', async (t) => {
+test('archive database inspection refuses invalid bot browser bindings and browser pool limits', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-browser.loom');
   for (const invalid of [
     { kind: 'bots', id: 'bot_nova', browser: { mode: 'remote' } },
     {
@@ -1803,8 +1796,7 @@ test('import refuses invalid bot browser bindings and browser pool limits', asyn
       },
     },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /Chrome settings/, (db) => {
       const record = saved(db, invalid.kind, invalid.id)!;
       db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
         JSON.stringify({ ...record, browser: invalid.browser }),
@@ -1812,8 +1804,6 @@ test('import refuses invalid bot browser bindings and browser pool limits', asyn
         invalid.id,
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /Chrome settings/);
   }
 });
 
@@ -1837,16 +1827,13 @@ test('import validates Chrome upload budgets and preserves legacy omissions', as
     { uploadStorageMiB: 512 },
     { uploadMaxBytes: 1024 },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /Chrome settings/, (db) => {
       const record = saved(db, 'settings', 'main')!;
       const browser = { ...(record.browser as Record<string, unknown>), ...patch };
       db.prepare("UPDATE objects SET data=? WHERE kind='settings' AND id='main'").run(
         JSON.stringify({ ...record, browser }),
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /Chrome settings/);
   }
   const legacy = structuredClone(baseline) as Capsule;
   await mutateDatabase(f, legacy, (db) => {
@@ -1870,11 +1857,8 @@ test('import validates Chrome upload budgets and preserves legacy omissions', as
   }
 });
 
-test('import rejects malformed autonomous policies, checkpoints and schedules before replacement', async (t) => {
+test('archive database inspection rejects malformed autonomous policies, checkpoints and schedules before replacement', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-autonomous-work.loom');
   for (const invalid of [
     {
       kind: 'rooms',
@@ -1899,8 +1883,7 @@ test('import rejects malformed autonomous policies, checkpoints and schedules be
       },
     },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid autonomous/, (db) => {
       const record = saved(db, invalid.kind, invalid.id)!;
       db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
         JSON.stringify({ ...record, ...invalid.patch }),
@@ -1908,8 +1891,6 @@ test('import rejects malformed autonomous policies, checkpoints and schedules be
         invalid.id,
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid autonomous/);
   }
 });
 
@@ -1961,11 +1942,8 @@ test('import validates pending checks and accepts legacy omission while retainin
   }
 });
 
-test('import rejects forged priority allowances and malformed grant references', async (t) => {
+test('archive database inspection rejects forged priority allowances and malformed grant references', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-task-scheduling.loom');
   for (const scheduling of [
     { grant: { ...SCHEDULING_GRANT, remainingRequests: 4 } },
     { grant: { ...SCHEDULING_GRANT, source: 'bot' } },
@@ -1974,8 +1952,7 @@ test('import rejects forged priority allowances and malformed grant references',
     { grant: { ...SCHEDULING_GRANT, revokedAt: '2026-11-09T00:01:00.000Z' } },
     { grant: SCHEDULING_GRANT, grantRedirect: { taskId: 'task_fixture' } },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid task scheduling metadata/, (db) => {
       const task = saved(db, 'tasks', 'task_fixture')!;
       db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
         JSON.stringify({ ...task, scheduling }),
@@ -1983,51 +1960,37 @@ test('import rejects forged priority allowances and malformed grant references',
         'task_fixture',
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid task scheduling metadata/);
   }
 });
 
-test('import refuses invalid model timeout budgets and image-input flags', async (t) => {
+test('archive database inspection refuses invalid model timeout budgets and image-input flags', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-model-timeouts.loom');
   for (const invalid of [
     { responseTimeoutSeconds: 0 },
     { idleTimeoutSeconds: 86_401 },
     { imageInput: 'true' },
     { imageInput: null },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /settings/, (db) => {
       const record = saved(db, 'settings', 'main')!;
       const model = { ...(record.model as Record<string, unknown>), ...invalid };
       db.prepare("UPDATE objects SET data=? WHERE kind='settings' AND id='main'").run(
         JSON.stringify({ ...record, model }),
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /settings/);
   }
 });
 
-test('import refuses invalid image permissions without coercing them to allowed values', async (t) => {
+test('archive database inspection refuses invalid image permissions without coercing them to allowed values', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-image-permissions.loom');
   for (const permission of ['auto', 'invalid', null, ['allow']]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /image permission settings/, (db) => {
       const record = saved(db, 'settings', 'main')!;
       const images = { ...(record.images as Record<string, unknown>), permission };
       db.prepare("UPDATE objects SET data=? WHERE kind='settings' AND id='main'").run(
         JSON.stringify({ ...record, images }),
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /image permission settings/);
   }
 });
 
@@ -2042,16 +2005,13 @@ test('import validates image byte limits and accepts legacy omission', async (t)
     { maxImageMiB: '100' },
     { maxImageMiB: 200, maxTotalMiB: 150 },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid image size settings/, (db) => {
       const record = saved(db, 'settings', 'main')!;
       const images = { ...(record.images as Record<string, unknown>), ...patch };
       db.prepare("UPDATE objects SET data=? WHERE kind='settings' AND id='main'").run(
         JSON.stringify({ ...record, images }),
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid image size settings/);
   }
   const legacy = structuredClone(baseline) as Capsule;
   await mutateDatabase(f, legacy, (db) => {
@@ -2081,16 +2041,13 @@ test('import validates explicit image timeout budgets while allowing legacy omis
   const baseline = await decodeArchive(f.archive);
   const filename = path.join(f.root, 'image-timeouts.loom');
   for (const timeoutSeconds of [9, 86_401, 10.5, null, '3600']) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /image.*timeout/, (db) => {
       const record = saved(db, 'settings', 'main')!;
       const images = { ...(record.images as Record<string, unknown>), timeoutSeconds };
       db.prepare("UPDATE objects SET data=? WHERE kind='settings' AND id='main'").run(
         JSON.stringify({ ...record, images }),
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /image.*timeout/);
   }
   const legacy = structuredClone(baseline) as Capsule;
   await mutateDatabase(f, legacy, (db) => {
@@ -2123,16 +2080,13 @@ test('import validates image step counts and transport choices while preserving 
     ...[0, 1001, 1.5, '40', true].map((steps) => ({ steps })),
     ...['unsupported', null, ['steps']].map((stepsParameter) => ({ stepsParameter })),
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /image generation step/, (db) => {
       const record = saved(db, 'settings', 'main')!;
       const images = { ...(record.images as Record<string, unknown>), ...patch };
       db.prepare("UPDATE objects SET data=? WHERE kind='settings' AND id='main'").run(
         JSON.stringify({ ...record, images }),
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /image generation step/);
   }
   for (const legacy of [false, true]) {
     const capsule = structuredClone(baseline) as Capsule;
@@ -2162,11 +2116,8 @@ test('import validates image step counts and transport choices while preserving 
   }
 });
 
-test('import rejects malformed chat image identities and editing provenance', async (t) => {
+test('archive database inspection rejects malformed chat image identities and editing provenance', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-image-metadata.loom');
   const cases = [
     { kind: 'tasks', id: 'task_reply_fixture', patch: { inputImageIds: ['../outside.png'] } },
     {
@@ -2193,8 +2144,7 @@ test('import rejects malformed chat image identities and editing provenance', as
     },
   ];
   for (const change of cases) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid image input or provenance/, (db) => {
       const record = saved(db, change.kind, change.id)!;
       db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
         JSON.stringify({ ...record, ...change.patch }),
@@ -2202,8 +2152,6 @@ test('import rejects malformed chat image identities and editing provenance', as
         change.id,
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid image input or provenance/);
   }
 });
 
@@ -2387,34 +2335,25 @@ test('import rejects a task-input queue above the pending bound without discardi
   await rejectedImport(f, filename, /invalid additional-instruction ordering or limits/);
 });
 
-test('import refuses ambiguous or invalid user-directed message metadata', async (t) => {
+test('archive database inspection refuses ambiguous or invalid user-directed message metadata', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-user-message.loom');
   for (const patch of [
     { targetUser: 'true' },
     { targetUser: true, authorType: 'user' },
     { targetUser: true, targetBotIds: ['bot_nova'] },
   ]) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid user-directed message/, (db) => {
       const record = saved(db, 'messages', 'message_owner_fixture')!;
       db.prepare("UPDATE objects SET data=? WHERE kind='messages' AND id=?").run(
         JSON.stringify({ ...record, ...patch }),
         'message_owner_fixture',
       );
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid user-directed message/);
   }
 });
 
-test('import refuses malformed notification attribution and contradictory reply references', async (t) => {
+test('archive database inspection refuses malformed notification attribution and contradictory reply references', async (t) => {
   const f = await fixture(t);
-  await exportFixture(f);
-  const baseline = await decodeArchive(f.archive);
-  const filename = path.join(f.root, 'invalid-notification-context.loom');
   type Change = { kind: string; id: string; patch: Record<string, unknown> };
   const cases: Array<Change | Change[]> = [
     {
@@ -2476,8 +2415,7 @@ test('import refuses malformed notification attribution and contradictory reply 
     ],
   ];
   for (const changes of cases) {
-    const capsule = structuredClone(baseline) as Capsule;
-    await mutateDatabase(f, capsule, (db) => {
+    await rejectedDatabaseChange(f, /invalid notification/, (db) => {
       for (const { kind, id, patch } of Array.isArray(changes) ? changes : [changes]) {
         const record = saved(db, kind, id)!;
         db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
@@ -2487,8 +2425,6 @@ test('import refuses malformed notification attribution and contradictory reply 
         );
       }
     });
-    await encodeArchive(filename, capsule);
-    await rejectedImport(f, filename, /invalid notification/);
   }
 });
 

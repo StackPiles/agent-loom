@@ -476,13 +476,11 @@ test(
     await f.request(first.prompt);
     assert.ok(observedBudget);
     const budget = observedBudget;
-    const rooms = Array.from({ length: 201 }, (_, index) => ({
-      ...room,
-      id: `memory-queue-room-${index}`,
-      name: `Memory queue ${index}`,
-    }));
-    for (const candidate of rooms) f.store.put('rooms', candidate);
-    f.controller.changed();
+    const paused = await f.room('Queued backlog');
+    f.controller.pauseRoom(paused.id);
+    const waitingRoom = await f.room('Independent memory waiter');
+    const otherRoom = await f.room('Second independent waiter');
+    const extraRoom = await f.room('Replacement');
     // Normal enqueue/resume already has a separate controller-wide active-task
     // bound. Exercise the runtime contract used to start durable tasks directly.
     let sequence = 0;
@@ -509,68 +507,26 @@ test(
       f.runtime.start(task);
       return task;
     };
-    const waiting: Task[] = [];
-    const diagnostics = (watchedTasks = waiting) => {
-      const tasks = watchedTasks.map(f.task);
-      const queue = f.runtime.queueState();
-      const holder = f.task(first);
-      return {
-        expectedMemoryWaiters: waiting.length,
-        memory: budget.state,
-        holder: { status: holder.status, error: holder.error },
-        requestCount: f.requests.length,
-        statuses: tasks.reduce<Record<string, number>>((counts, task) => {
-          counts[task.status] = (counts[task.status] ?? 0) + 1;
-          return counts;
-        }, {}),
-        queue: {
-          active: queue.active,
-          waiting: queue.waiting,
-          modelWaiting: queue.modelWaiting,
-          sessionWaiting: queue.sessionWaiting,
-        },
-        failures: tasks
-          .filter((task) => ['failed', 'interrupted', 'stopped'].includes(task.status))
-          .slice(0, 5)
-          .map(({ id, status, error }) => ({ id, status, error })),
-      };
-    };
-    const admissionDeadline = Date.now() + 90_000;
-    for (let offset = 0; offset < 200; offset += 16) {
-      waiting.push(
-        ...rooms
-          .slice(offset, Math.min(offset + 16, 200))
-          .map((candidate) => startPersisted(candidate, 'MEMORY_WAITING')),
-      );
-      // Keep the real worker/admission path, but avoid a large unrelated
-      // scheduling backlog. Poll the in-memory pool instead of preparing 200
-      // SQLite queries and a full scheduling snapshot every ten milliseconds.
-      await until(
-        () => budget.state.resident.waiting === waiting.length,
-        `${waiting.length} independent tasks reach memory admission`,
-        Math.max(1, admissionDeadline - Date.now()),
-        diagnostics,
-      );
-    }
-    assert.equal(budget.state.resident.waiting, 200);
-    assert.ok(waiting.every((task) => f.task(task).status === 'running'));
+    // The limit counts both queued tasks and independent memory waiters.
+    // Fill most slots with inert work. Two real waiters distinguish counting
+    // all of them from ignoring them or counting only one.
+    for (let i = 0; i < 198; i++) startPersisted(paused, 'MEMORY_BACKLOG');
+    const waiting = startPersisted(waitingRoom, 'MEMORY_WAITING');
+    startPersisted(otherRoom, 'MEMORY_SECOND');
+    await until(() => budget.state.resident.waiting === 2, 'both tasks reach memory admission');
     assert.equal(f.runtime.queueState().waiting, 200);
-    const overflow = startPersisted(rooms[200], 'MEMORY_OVERFLOW');
-    await until(() => f.task(overflow).status === 'failed', 'memory waiter queue limit');
+    const overflow = startPersisted(extraRoom, 'MEMORY_OVERFLOW');
+    assert.equal(f.task(overflow).status, 'failed');
     assert.match(f.task(overflow).error!, /queue is full \(200 waiting tasks\)/);
-    assert.deepEqual(await f.histories(rooms[200]), []);
+    assert.deepEqual(await f.histories(extraRoom), []);
     assert.equal(f.requests.length, 1);
-    await f.controller.stop(waiting[0].id);
-    const replacement = startPersisted(rooms[200], 'MEMORY_REPLACEMENT');
-    await until(
-      () => budget.state.resident.waiting === 200,
-      'cancelling a memory waiter frees one queue position',
-      30_000,
-      () => diagnostics([...waiting, replacement]),
-    );
+
+    await f.controller.stop(waiting.id);
+    const replacement = startPersisted(extraRoom, 'MEMORY_REPLACEMENT');
+    await until(() => budget.state.resident.waiting === 2, 'cancelled slot admits replacement');
     assert.equal(f.task(replacement).status, 'running');
     assert.equal(f.runtime.queueState().waiting, 200);
-    assert.deepEqual(await f.histories(rooms[200]), []);
+    assert.deepEqual(await f.histories(extraRoom), []);
     assert.equal(f.requests.length, 1);
   },
 );
