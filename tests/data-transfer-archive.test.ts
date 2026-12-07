@@ -745,13 +745,17 @@ async function decodeArchive(filename: string): Promise<Capsule> {
   assert.equal(offset, data.length);
   return { manifest, bodies };
 }
+// Only synthetic variations of the same test archive use this fixture key.
+// Each variant has a fresh GCM IV. The real importer derives its key normally.
+const variantSalt = randomBytes(16);
+let variantKey: Buffer | undefined;
 async function encryptPayload(filename: string, plaintext: Buffer) {
   const header = Buffer.alloc(40);
   header.write('LOOMDATA');
   header.writeUInt32BE(1, 8);
-  randomBytes(16).copy(header, 12);
+  variantSalt.copy(header, 12);
   randomBytes(12).copy(header, 28);
-  const key = scryptSync(PASSWORD, header.subarray(12, 28), 32, KEY_OPTIONS);
+  const key = (variantKey ??= scryptSync(PASSWORD, variantSalt, 32, KEY_OPTIONS));
   const cipher = createCipheriv('aes-256-gcm', key, header.subarray(28));
   cipher.setAAD(header);
   const ciphertext = Buffer.concat([cipher.update(gzipSync(plaintext)), cipher.final()]);

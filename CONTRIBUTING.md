@@ -21,7 +21,9 @@ npm test
 npm run build
 ```
 
-`npm run check` runs all three checks. Tests must use isolated temporary data and deterministic model fixtures. They must not require a paid API, download a model, send messages to other people, or modify a developer's actual workspace.
+`npm run check` checks client types, builds the production client and server (including server type checking), runs the full test suite and starts the built application for its smoke test. Tests must use isolated temporary data and deterministic model fixtures. They must not require a paid API, download a model, send messages to other people, or modify a developer's actual workspace.
+
+PRs run the full check on Linux, Windows and macOS. On a main push, CI can reuse both desktop results from the merged PR when their successful jobs checked out the same merge tree with the expected parents. Direct pushes, changed trees and missing verification run the full matrix. Linux, real Chrome and the container run on every main push.
 
 ## Before a pull request
 

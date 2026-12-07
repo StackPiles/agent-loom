@@ -13,28 +13,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  platforms:
+    name: Check for verified PR results
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      os: ${{ steps.plan.outputs.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: plan
+        run: node .github/scripts/ci-platforms.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+
   check:
+    needs: platforms
+    if: ${{ !cancelled() }}
     name: Node 24 / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.platforms.outputs.os || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out ${{ github.ref }} at ${{ github.sha }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-      # Report platform-specific persistence failures before the longer suite;
-      # the full check below still runs every regression on every platform.
-      - name: Verify Windows conversation storage and admission
-        if: runner.os == 'Windows'
-        run: node --import tsx --test --test-reporter=tap tests/session-images.test.ts tests/session-memory-runtime.test.ts
       - run: npm run check
 
   chrome-smoke:
