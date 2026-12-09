@@ -21,6 +21,16 @@ function taskRows(store: Store, task: Task): Iterable<Row> {
   ).iterate(task.id, task.roomId) as Iterable<Row>;
 }
 
+export function readActivityTaskPresence(store: Store): Record<string, true> {
+  const result: Record<string, true> = Object.create(null);
+  // The task expression index avoids loading individual historical tool details.
+  const rows = store.db.prepare(
+    "SELECT DISTINCT json_extract(data,'$.taskId') AS taskId FROM objects WHERE kind='activities'",
+  ).iterate() as Iterable<{ taskId: string | null }>;
+  for (const row of rows) if (typeof row.taskId === 'string') result[row.taskId] = true;
+  return result;
+}
+
 export function readBrowserActivityWindow(store: Store, rooms: Room[], tasks: Task[]): Activity[] {
   const values = new Map<string, Activity>();
   const roomIds = new Set(rooms.filter((room) => !room.deletion).map((room) => room.id));
@@ -66,9 +76,18 @@ export function projectScopedActivityPatch(store: Store, patch: SnapshotPatch): 
       for (const row of taskRows(store, task)) values.set(row.id, project(row));
     }
   }
-  if (!activityChanges && !values.size) return patch;
+  const presence: Record<string, true | null> = Object.create(null);
+  if (deleted) Object.assign(presence, readActivityTaskPresence(store));
+  else for (const activity of activityChanges?.upsert ?? []) presence[activity.taskId] = true;
+  if (!activityChanges && !values.size && !deleted) return patch;
   return {
     ...patch,
+    ...(deleted || Object.keys(presence).length ? {
+      browserHistory: {
+        rooms: {}, taskRuns: {}, ...patch.browserHistory,
+        activityTasks: presence, ...(deleted ? { replaceActivityTasks: true } : {}),
+      },
+    } : {}),
     collections: {
       ...patch.collections,
       activities: { upsert: [...values.values()].sort(compareHistoryActivities), removed },

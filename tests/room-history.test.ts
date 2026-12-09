@@ -208,6 +208,14 @@ test('scoped activity windows retain live work and retrieve exact historical run
     store.db.exec("UPDATE objects SET created_at='2026-01-01T00:00:00.000Z' WHERE kind='activities'");
     const initial = controller.getBrowserSnapshot();
     assert.equal(initial.browserHistory?.scopedActivities, true);
+    assert.equal(initial.browserHistory?.activityTasks?.[task.id], true);
+    assert.equal(initial.browserHistory?.activityTasks?.[live.id], true);
+    assert.equal(initial.tasks.find((item) => item.id === task.id)?.output, '');
+    assert.equal(initial.tasks.find((item) => item.id === task.id)?.browserOutputLength, task.output.length);
+    assert.equal(controller.getSnapshot().tasks.find((item) => item.id === task.id)?.output, task.output);
+    assert.equal(controller.getBrowserSnapshot(false).tasks.find((item) => item.id === task.id)?.output, task.output);
+    const { readSavedTaskOutput } = await import('../src/server/task-output-history.js');
+    assert.deepEqual(readSavedTaskOutput(store, task.id), { taskId: task.id, roomId: task.roomId, output: task.output });
     assert.equal(initial.activities.length, 61);
     assert.equal(initial.activities[0]?.id, 'a_live');
     assert.ok(!initial.activities.some((item) => item.id === 'b_000'));
@@ -235,6 +243,7 @@ test('scoped activity windows retain live work and retrieve exact historical run
     const next = applyEvent(initial, { id: 1, type: 'state_patch', data: patch })!;
     assert.equal(next.activities.length, 61);
     assert.equal(next.activities.at(-1)?.id, 'zz_new');
+    assert.equal(next.browserHistory?.activityTasks?.[task.id], true);
     assert.ok(next.activities.some((item) => item.id === 'a_live'));
     assert.equal(controller.getSnapshot().activities.length, 275);
   } finally {

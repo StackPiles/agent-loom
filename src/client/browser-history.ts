@@ -74,7 +74,23 @@ export function applyBrowserHistoryPatch(previous: Snapshot, next: Snapshot, pat
     if (refs === null) delete taskRuns[id];
     else taskRuns[id] = refs;
   }
-  const history: BrowserHistory = { rooms, taskRuns, ...(prior.scopedActivities ? { scopedActivities: true } : {}) };
+  let activityTasks = prior.activityTasks;
+  if (change.activityTasks) {
+    const entries = Object.entries(change.activityTasks);
+    if (change.replaceActivityTasks || !activityTasks ||
+        entries.some(([id, value]) => activityTasks?.[id] !== (value ?? undefined))) {
+      activityTasks = Object.assign(Object.create(null), change.replaceActivityTasks ? {} : activityTasks);
+      for (const [id, value] of entries) {
+        if (value === null) delete activityTasks![id];
+        else activityTasks![id] = true;
+      }
+    }
+  }
+  const history: BrowserHistory = {
+    rooms, taskRuns,
+    ...(prior.scopedActivities ? { scopedActivities: true } : {}),
+    ...(activityTasks ? { activityTasks } : {}),
+  };
   const removed = new Set(patch.collections.messages?.removed ?? []);
   history.loaded = preserveLoaded(prior, history, removed);
   return retain({ ...next, browserHistory: history });

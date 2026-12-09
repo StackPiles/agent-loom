@@ -236,6 +236,8 @@ export interface RoomHistoryWindow {
 export interface BrowserHistory {
   /** Protocol 5: active-task logs and the latest room activity only. Older logs use the run history API. */
   scopedActivities?: true;
+  /** Exact task-level presence of saved activity records; absent on older projections. */
+  activityTasks?: Record<string, true>;
   rooms: Record<string, RoomHistoryWindow>;
   /** Compact output identities preserve run attribution even outside the loaded pages. */
   taskRuns: Record<string, HistoryRunRef[]>;
@@ -244,6 +246,8 @@ export interface BrowserHistory {
 }
 
 export interface BrowserHistoryPatch {
+  activityTasks?: Record<string, true | null>;
+  replaceActivityTasks?: boolean;
   rooms: Record<string, RoomHistoryWindow | null>;
   taskRuns: Record<string, HistoryRunRef[] | null>;
   replace?: boolean;
@@ -255,6 +259,12 @@ export interface RoomHistoryPage {
   hasMore: boolean;
   nextBefore: string | null;
 }
+export interface SavedTaskOutput {
+  taskId: string;
+  roomId: string;
+  output: string;
+}
+
 export interface RunActivityPage {
   taskId: string;
   roomId: string;
@@ -291,6 +301,8 @@ export interface Task {
   workRunId?: string;
   wakeupId?: string;
   output: string;
+  /** Browser-only projection: the complete saved output is fetched on demand. */
+  browserOutputLength?: number;
   error?: string;
   /** Structured, server-recorded stop cause. Absent on legacy stop messages. */
   stopContext?: TaskStopContext;

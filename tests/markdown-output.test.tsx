@@ -499,6 +499,7 @@ test('historical run activity is fetched only on expansion and older pages are r
   data.messages[0] = { ...data.messages[0], status: 'complete', body: 'Completed answer' };
   data.browserHistory = {
     scopedActivities: true,
+    activityTasks: {},
     rooms: { room: { ids: ['message'], total: 1 } },
     taskRuns: { task: [{ id: 'message', createdAt: stamp }] },
   };
@@ -522,6 +523,11 @@ test('historical run activity is fetched only on expansion and older pages are r
     });
   }) as typeof fetch;
   try {
+    await mount(data);
+    assert.equal(document.querySelectorAll('[data-historical-activity-log]').length, 0,
+      'A task without saved activity must not add an empty log card');
+    assert.equal(requests.length, 0);
+    data.browserHistory!.activityTasks = { task: true };
     await mount(data);
     const log = element<HTMLDetailsElement>('[data-historical-activity-log]');
     assert.equal(requests.length, 0);

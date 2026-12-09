@@ -208,7 +208,8 @@ export function RunProgress({
       {currentMessage && (currentMessage.reasoning || currentMessage.reasoningLength || currentMessage.reasoningTruncated) ? (
         <Reasoning key={currentMessage.id} message={currentMessage} locale={locale} phase={reasoningPhase} />
       ) : null}
-      {data.browserHistory?.scopedActivities && task && !running ? (
+      {data.browserHistory?.scopedActivities && task && !running &&
+        (data.browserHistory.activityTasks === undefined || Object.hasOwn(data.browserHistory.activityTasks, taskId)) ? (
         <HistoricalRunLog
           key={taskId + ':' + (message?.id ?? '')}
           taskId={taskId}

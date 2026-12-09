@@ -61,7 +61,8 @@ import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-re
 import { SnapshotChanges } from './snapshot-patches.js';
 import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
 import { projectActivityPreview, type StoredActivity } from './activity-storage.js';
-import { readBrowserActivityWindow, projectScopedActivityPatch } from './activity-history.js';
+import { readBrowserActivityWindow, projectScopedActivityPatch, readActivityTaskPresence } from './activity-history.js';
+import { projectBrowserTask } from './task-output-history.js';
 import {
   appendStoredReasoning,
   getStoredReasoningIndex,
@@ -293,7 +294,7 @@ export class Controller implements RuntimeHost {
       settings: s.settings(),
       bots: s.list('bots'),
       rooms,
-      ...(history ? { browserHistory: { ...history.browserHistory, ...(scopedActivities ? { scopedActivities: true as const } : {}) } } : {}),
+      ...(history ? { browserHistory: { ...history.browserHistory, ...(scopedActivities ? { scopedActivities: true as const, activityTasks: readActivityTaskPresence(s) } : {}) } } : {}),
       messages: history ? history.messages : s.list<Message>('messages').map((message) => {
         const projected = projectMessageReasoning(s, message, previewOnly);
         return projected.attachments?.length
@@ -303,7 +304,7 @@ export class Controller implements RuntimeHost {
             }
           : projected;
       }),
-      tasks,
+      tasks: scopedActivities && paged ? tasks.map(projectBrowserTask) : tasks,
       taskInputs: listTaskInputs(s),
       activities: paged ? (scopedActivities ? readBrowserActivityWindow(s, rooms, tasks) : s.listRaw<StoredActivity>('activities').map(projectActivityPreview)) : s.list('activities'),
       approvals: s.list('approvals'),
@@ -324,7 +325,14 @@ export class Controller implements RuntimeHost {
   }
   projectBrowserStatePatch(patch: SnapshotPatch, scopedActivities = true): SnapshotPatch {
     const projected = projectBrowserHistoryPatch(this.store, patch);
-    if (scopedActivities) return projectScopedActivityPatch(this.store, projected);
+    if (scopedActivities) {
+      const scoped = projectScopedActivityPatch(this.store, projected);
+      const tasks = scoped.collections.tasks;
+      if (!tasks) return scoped;
+      return { ...scoped, collections: {
+        ...scoped.collections, tasks: { ...tasks, upsert: tasks.upsert.map(projectBrowserTask) },
+      } };
+    }
     const activities = projected.collections.activities;
     if (!activities) return projected;
     return {

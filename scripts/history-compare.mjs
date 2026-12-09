@@ -35,6 +35,8 @@ export function compareHistoryReports(baseline, candidate) {
       medianReadEncodeDecodeMs: candidateMs,
       serverAppendMedianMs: candidate.serverAppend.medianMs,
       browserMessages: current.messageCount,
+      browserActivities: current.activityCount,
+      collectionBytes: current.collectionBytes,
     },
     reductionPercent: {
       payload: reduction(old.snapshotBytes, current.snapshotBytes),
