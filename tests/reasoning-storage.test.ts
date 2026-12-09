@@ -16,6 +16,7 @@ import {
   REASONING_MAX_UNITS,
   REASONING_PAGE_MAX_UNITS,
   REASONING_PREVIEW_UNITS,
+  validateReasoningArchiveRecord,
 } from '../src/server/reasoning-storage.js';
 
 function fixture(store: Store, id = 'msg_reasoning', extra: Partial<Message> = {}): Message {
@@ -163,3 +164,54 @@ test('missing or damaged chunks and scope mismatches fail explicitly; unrelated 
     store.patch<{ id: string; roomId: string }>(REASONING_INDEX_KIND, second.id, { roomId: first.roomId });
     assert.throws(() => getStoredReasoningIndex(store, second.id), /damaged/);
   }));
+
+test('archive validation detects missing chunks, extra chunks, a mismatched preview and wrong ownership', () =>
+  withStore((store) => {
+    const message = fixture(store, 'msg_archive');
+    appendStoredReasoning(store, message.id, 'a'.repeat(REASONING_CHUNK_UNITS) + 'b');
+    const chunks = store.list<{ id: string; ordinal: number; text: string }>(REASONING_CHUNK_KIND);
+    const index = getStoredReasoningIndex(store, message.id)!;
+    for (const chunk of chunks) validateReasoningArchiveRecord(store, REASONING_CHUNK_KIND, chunk.id);
+    validateReasoningArchiveRecord(store, REASONING_INDEX_KIND, message.id);
+
+    store.put(REASONING_INDEX_KIND, { ...index, preview: 'forged' });
+    assert.throws(() => validateReasoningArchiveRecord(store, REASONING_INDEX_KIND, message.id), /damaged/);
+    store.put(REASONING_INDEX_KIND, index);
+
+    const last = chunks.find((chunk) => chunk.ordinal === 1)!;
+    store.remove(REASONING_CHUNK_KIND, last.id);
+    assert.throws(() => validateReasoningArchiveRecord(store, REASONING_INDEX_KIND, message.id), /damaged/);
+    store.put(REASONING_CHUNK_KIND, last);
+
+    const extra = { ...last, id: 'extra', ordinal: 2 };
+    store.put(REASONING_CHUNK_KIND, extra);
+    assert.throws(() => validateReasoningArchiveRecord(store, REASONING_CHUNK_KIND, extra.id), /damaged/);
+    store.remove(REASONING_CHUNK_KIND, extra.id);
+
+    store.put(REASONING_CHUNK_KIND, { ...last, roomId: 'room_other' });
+    assert.throws(() => validateReasoningArchiveRecord(store, REASONING_INDEX_KIND, message.id), /damaged/);
+  }));
+
+test('committed chunks survive a clean close and reopen; a second migration is a no-op', () => {
+  const root = mkdtempSync(join(tmpdir(), 'loom-reasoning-reopen-'));
+  let store: Store | undefined;
+  try {
+    store = new Store(root);
+    store.seed();
+    const text = '再開後も保持する😀'.repeat(1700);
+    const message = fixture(store, 'msg_reopen', { reasoning: text });
+    const migrated = migrateMessageReasoning(store, message.id);
+    store.close();
+    store = new Store(root);
+    assert.deepEqual(migrateMessageReasoning(store, message.id), migrated);
+    assert.equal(readAll(store, message.id), text);
+    appendStoredReasoning(store, message.id, '追加');
+    assert.equal(readAll(store, message.id), text + '追加');
+  } finally {
+    try {
+      store?.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
