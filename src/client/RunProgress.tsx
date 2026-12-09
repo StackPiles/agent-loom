@@ -15,7 +15,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { Activity, Message } from '../shared/types';
+import type { Activity, Message, HistoryRunRef } from '../shared/types';
 import { canAcceptTaskInput } from '../shared/task-inputs';
 import { isTaskOutputMessage } from '../shared/message-context.js';
 import { activeStatuses, dateLabel, useApp, type Locale } from './context';
@@ -35,11 +35,11 @@ import {
   type TaskDiagnostic,
 } from './task-diagnostics';
 
-function runOwnsEvent(message: Message | undefined, eventTime: string, siblings: Message[]) {
+function runOwnsEvent(message: Message | undefined, eventTime: string, siblings: HistoryRunRef[]) {
   if (!message) return siblings.length === 0;
   if (siblings.length <= 1) return true;
   // Legacy events have no messageId. Attribute them to one run, never every resume.
-  const owner = siblings.filter((item) => item.createdAt <= eventTime).at(-1) || siblings[0];
+  const owner = siblings.filter((item) => typeof item.createdAt === 'string' && item.createdAt <= eventTime).at(-1) || siblings[0];
   return owner.id === message.id;
 }
 
@@ -56,7 +56,7 @@ export function RunProgress({
   const task = history ? history.tasks.byId.get(taskId) : data.tasks.find((item) => item.id === taskId);
   const inputRoom = task && data.rooms.find((item) => item.id === task.roomId);
   const inputBot = task && data.bots.find((item) => item.id === task.botId);
-  const siblings = history ? history.messages.outputByTask.get(taskId) ?? [] : data.messages.filter((item) => item.taskId === taskId && isTaskOutputMessage(item));
+  const siblings = data.browserHistory?.taskRuns[taskId] ?? (history ? history.messages.outputByTask.get(taskId) ?? [] : data.messages.filter((item) => item.taskId === taskId && isTaskOutputMessage(item)));
   const currentRun = !message || siblings.at(-1)?.id === message.id;
   const currentMessage = message
     ? (history ? history.messages.byId.get(message.id) : data.messages.find((item) => item.id === message.id)) || message

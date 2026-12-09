@@ -215,12 +215,38 @@ export interface Message {
   reasoningStorage?: 'chunks';
   /** Public projection only: length of the retained full text, not the preview. */
   reasoningLength?: number;
+  /** Canonical SQLite ordering, exposed only by the paged browser projection. */
+  historyPosition?: { createdAt: string; rowid: number };
   /** Display-only reasoning was intentionally removed by the retention policy. */
   reasoningExpiredAt?: string;
   reasoningStatus?: 'streaming' | 'complete' | 'interrupted';
   reasoningTruncated?: boolean;
   attachments?: GeneratedImage[];
 }
+export interface HistoryRunRef {
+  id: string;
+  createdAt?: string;
+}
+
+export interface RoomHistoryWindow {
+  ids: string[];
+  total: number;
+}
+
+export interface BrowserHistory {
+  rooms: Record<string, RoomHistoryWindow>;
+  /** Compact output identities preserve run attribution even outside the loaded pages. */
+  taskRuns: Record<string, HistoryRunRef[]>;
+  /** Client-only cache of explicitly requested older messages. */
+  loaded?: Record<string, string[]>;
+}
+
+export interface BrowserHistoryPatch {
+  rooms: Record<string, RoomHistoryWindow | null>;
+  taskRuns: Record<string, HistoryRunRef[] | null>;
+  replace?: boolean;
+}
+
 export interface RoomHistoryPage {
   /** Oldest to newest, in canonical storage order. */
   messages: Message[];
@@ -455,6 +481,7 @@ export interface NotificationReplyResult {
   duplicate: boolean;
 }
 export interface Snapshot {
+  browserHistory?: BrowserHistory;
   version: string;
   settings: Settings;
   bots: Bot[];
@@ -500,6 +527,7 @@ export type SnapshotCollection = {
 
 /** Protocol 2 patches replace individual public records; missing collections are unchanged. */
 export interface SnapshotPatch {
+  browserHistory?: BrowserHistoryPatch;
   settings?: Settings;
   queue: QueueState;
   collections: {

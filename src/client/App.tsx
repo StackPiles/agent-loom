@@ -29,8 +29,9 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import type { Room, Snapshot } from '../shared/types';
+import type { Room, RoomHistoryPage, Snapshot } from '../shared/types';
 import { api, applyEvent, ApiError, subscribe } from './api';
+import { discardOtherRoomPages, mergeBrowserRefresh, mergeOlderRoomPage } from './browser-history';
 import { indexMessages, indexTasks, indexActivities, indexApprovals } from './history-index';
 import {
   AppContext,
@@ -76,6 +77,8 @@ export default function App() {
   const [token, setToken] = useState('');
   const [view, setView] = useState<View>('chat');
   const [roomId, setRoomId] = useState(() => localStorage.getItem('loom.room') || '');
+  const currentRoomId = useRef(roomId);
+  currentRoomId.current = roomId;
   const [mobileNav, setMobileNav] = useState(false);
   const [narrowViewport, setNarrowViewport] = useState(() => window.innerWidth <= 850);
   const [chatFocus, setChatFocus] = useState(
@@ -106,7 +109,7 @@ export default function App() {
       const next = await api<Snapshot>('/state');
       // A delayed snapshot must not rewind newer streamed text or task state.
       if (request === refreshRevision.current && streamAtStart === streamRevision.current)
-        setData(next);
+        setData((previous) => mergeBrowserRefresh(previous, next));
       if (request === refreshRevision.current) {
         setError('');
         setAuth(false);
@@ -117,6 +120,14 @@ export default function App() {
       throw e;
     }
   }, []);
+  const loadOlderMessages = useCallback(async (id: string, before: string) => {
+    const page = await api<RoomHistoryPage>(`/rooms/${encodeURIComponent(id)}/history?before=${encodeURIComponent(before)}`);
+    if (currentRoomId.current === id)
+      setData((previous) => mergeOlderRoomPage(previous, id, before, page));
+  }, []);
+  useEffect(() => {
+    setData((previous) => discardOtherRoomPages(previous, roomId));
+  }, [roomId]);
   useEffect(() => {
     void refresh().catch(() => {});
   }, [refresh]);
@@ -296,9 +307,9 @@ export default function App() {
   const context = useMemo(
     () =>
       data
-        ? { data, history, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut }
+        ? { data, history, loadOlderMessages, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut }
         : null,
-    [data, history, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut],
+    [data, history, loadOlderMessages, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut],
   );
 
   if (auth)

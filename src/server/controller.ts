@@ -59,6 +59,7 @@ import { reconcileAutomaticTaskHistory } from './task-history.js';
 import { recoverLegacyUpdateWork } from './update-work-recovery.js';
 import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
+import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
 import {
   appendStoredReasoning,
   getStoredReasoningIndex,
@@ -228,14 +229,18 @@ export class Controller implements RuntimeHost {
     const account = this.store.get<ServiceAccount>('serviceAccounts', id);
     return account ? publicServiceAccount(this.store, account) : undefined;
   }
-  getSnapshot(previewOnly = false): Snapshot {
+  getSnapshot(previewOnly = false, paged = false): Snapshot {
     const s = this.store;
+    const rooms = s.list<Room>('rooms');
+    const tasks = s.list<Task>('tasks');
+    const history = paged ? readBrowserMessageHistory(s, rooms, tasks) : undefined;
     return {
       version: VERSION,
       settings: s.settings(),
       bots: s.list('bots'),
-      rooms: s.list('rooms'),
-      messages: s.list<Message>('messages').map((message) => {
+      rooms,
+      ...(history ? { browserHistory: history.browserHistory } : {}),
+      messages: history ? history.messages : s.list<Message>('messages').map((message) => {
         const projected = projectMessageReasoning(s, message, previewOnly);
         return projected.attachments?.length
           ? {
@@ -244,7 +249,7 @@ export class Controller implements RuntimeHost {
             }
           : projected;
       }),
-      tasks: s.list('tasks'),
+      tasks,
       taskInputs: listTaskInputs(s),
       activities: s.list('activities'),
       approvals: s.list('approvals'),
@@ -259,6 +264,12 @@ export class Controller implements RuntimeHost {
       notifications: s.list('notifications'),
       queue: this.runtime?.queueState() ?? { active: 0, waiting: 0 },
     };
+  }
+  getBrowserSnapshot(): Snapshot {
+    return this.getSnapshot(true, true);
+  }
+  projectBrowserStatePatch(patch: SnapshotPatch): SnapshotPatch {
+    return projectBrowserHistoryPatch(this.store, patch);
   }
   /** Transform the committed message records for the receiving browser protocol. */
   projectStatePatch(patch: SnapshotPatch, previewOnly: boolean): SnapshotPatch {

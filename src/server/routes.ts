@@ -1,4 +1,4 @@
-import { readRoomHistoryPage, ROOM_HISTORY_PAGE_SIZE } from './room-history.js';
+import { readRoomHistoryPage, readHistoryMessage, ROOM_HISTORY_PAGE_SIZE } from './room-history.js';
 import { assertRoomWritable } from './room-state.js';
 import { readMessageReasoningPage, REASONING_PAGE_MAX_UNITS } from './reasoning-storage.js';
 import type { TaskStorageService } from './task-storage.js';
@@ -118,6 +118,13 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
     }).strict().parse(req.query);
     reply.header('Cache-Control', 'no-store');
     return readRoomHistoryPage(store, id, before, limit);
+  });
+  app.get('/api/rooms/:id/history/:messageId', async (req, reply) => {
+    const { id, messageId } = z.object({ id: short, messageId: short }).parse(req.params);
+    const message = readHistoryMessage(store, messageId, id);
+    if (!message) problem('Message not found in this room.', 404);
+    reply.header('Cache-Control', 'no-store');
+    return message;
   });
   app.get('/api/messages/:id/reasoning', async (req, reply) => {
     const { id } = z.object({ id: short }).parse(req.params);

@@ -8,6 +8,7 @@ import type { HistoryIndex } from './history-index';
 
 export interface AppContextValue {
   history?: HistoryIndex;
+  loadOlderMessages?: (roomId: string, before: string) => Promise<void>;
   data: Snapshot;
   connected?: boolean;
   locale: Locale;

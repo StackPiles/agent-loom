@@ -37,6 +37,7 @@ import {
 } from '../shared/data-transfer.js';
 import { ACTIVE, VERSION } from './controller.js';
 import { validateReasoningArchiveRecord } from './reasoning-storage.js';
+import { HISTORY_INDEX_SQL } from './history-index-schema.js';
 import { isTaskStoragePolicy } from '../shared/task-storage.js';
 import type { Task } from '../shared/types.js';
 import { MAX_HANDOFF_LIMIT } from '../shared/handoffs.js';
@@ -430,10 +431,8 @@ function validateSchema(db: DatabaseSync) {
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
   const version = db.prepare('PRAGMA user_version').get() as { user_version: number };
   if (version.user_version !== 1) reject('This archive uses an unsupported Loom database version.');
-  if (
-    (db.prepare('SELECT count(*) AS count FROM sqlite_schema').get() as { count: number }).count !==
-    9
-  )
+  const schemaCount = (db.prepare('SELECT count(*) AS count FROM sqlite_schema').get() as { count: number }).count;
+  if (schemaCount < 9 || schemaCount > 9 + Object.keys(HISTORY_INDEX_SQL).length)
     reject('The archive database contains an unsupported or incomplete schema.');
   if (
     db
@@ -472,6 +471,14 @@ function validateSchema(db: DatabaseSync) {
       row.sql &&
       normalizeSql(row.sql) ===
         normalizeSql('CREATE INDEX objects_kind_created ON objects(kind,created_at)')
+    )
+      continue;
+    if (
+      row.type === 'index' &&
+      row.tbl_name === 'objects' &&
+      Object.hasOwn(HISTORY_INDEX_SQL, row.name) &&
+      row.sql &&
+      normalizeSql(row.sql) === normalizeSql(HISTORY_INDEX_SQL[row.name as keyof typeof HISTORY_INDEX_SQL])
     )
       continue;
     if (

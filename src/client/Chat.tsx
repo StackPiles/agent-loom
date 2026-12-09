@@ -62,7 +62,8 @@ import { RoomWorkSummary } from './AutonomousWork';
 import { useChatScroll } from './useChatScroll';
 import { NotificationReplyQuote } from './NotificationReplyQuote';
 import { useChatImages } from './useChatImages';
-import { ApiError } from './api';
+import { ApiError, api } from './api';
+import { chronologicalRoomMessages } from './browser-history';
 import {
   loadTaskInputAttempts,
   loadTaskInputTargets,
@@ -95,7 +96,7 @@ export function Chat(props: ChatProps) {
 }
 
 function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
-  const { data, history, t, locale, mutate, navigate, connected, toast } = useApp();
+  const { data, history, loadOlderMessages, t, locale, mutate, navigate, connected, toast } = useApp();
   const [edit, setEdit] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [archive, setArchive] = useState(false);
@@ -189,6 +190,9 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
   );
   const [mentionIndex, setMentionIndex] = useState(0);
   const [count, setCount] = useState(100);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [focusedResult, setFocusedResult] = useState<Message>();
+  const historyRequest = useRef(0);
   const [focusTaskId, setFocusTaskId] = useState<string>();
   const textRef = useRef<HTMLTextAreaElement>(null);
   const composerInputRef = useRef<HTMLDivElement>(null);
@@ -208,7 +212,9 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
     !!room?.botIds.includes(inputTask.botId);
   const members = data.bots.filter((bot) => room?.botIds.includes(bot.id));
   const enabled = members.filter((bot) => bot.enabled);
-  const messages = history ? history.messages.byRoom.get(room?.id ?? '') ?? [] : data.messages.filter((message) => message.roomId === room?.id);
+  const roomMessages = history ? history.messages.byRoom.get(room?.id ?? '') ?? [] : data.messages.filter((message) => message.roomId === room?.id);
+  const messages = chronologicalRoomMessages(data, room?.id ?? '', roomMessages);
+  const historyWindow = room && data.browserHistory?.rooms[room.id];
   const tasks = history ? history.tasks.byRoom.get(room?.id ?? '') ?? [] : data.tasks.filter((task) => task.roomId === room?.id);
   const active = tasks.filter((task) => activeStatuses.includes(task.status));
   const pausedTasks = new Set(
@@ -226,13 +232,14 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
             ?.id,
       ),
   );
-  const visibleMessages = messages.slice(-count);
+  const visibleMessages = historyWindow ? messages : messages.slice(-count);
+  const hasEarlier = historyWindow ? historyWindow.total > messages.length : messages.length > count;
   const representedTasks = new Set(
     visibleMessages.filter(isTaskOutputMessage).map((message) => message.taskId),
   );
   // Settled runs stay at their original message, even outside the loaded window.
   const tasksWithOutput = new Set(
-    messages.filter(isTaskOutputMessage).map((message) => message.taskId),
+    data.browserHistory ? Object.keys(data.browserHistory.taskRuns) : messages.filter(isTaskOutputMessage).map((message) => message.taskId),
   );
   const standaloneTasks = tasks.filter(
     (task) =>
@@ -285,6 +292,9 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
   const { scrollRef, contentRef } = scroll;
   useLayoutEffect(() => {
     setCount(100);
+    historyRequest.current++;
+    setHistoryBusy(false);
+    setFocusedResult(undefined);
     setMention(null);
     setDetailsOpen(false);
     if (roomMenuRef.current) roomMenuRef.current.open = false;
@@ -447,13 +457,42 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
       setChangingRoom((current) => (current === roomId ? undefined : current));
     }
   }
+  async function loadEarlier() {
+    scroll.pause();
+    if (!historyWindow || !loadOlderMessages || !room || !messages[0]) {
+      setCount((value) => value + 100);
+      return;
+    }
+    const request = ++historyRequest.current;
+    setHistoryBusy(true);
+    try {
+      await loadOlderMessages(room.id, messages[0].id);
+    } catch (error) {
+      if (request === historyRequest.current) toast((error as Error).message, 'error');
+    } finally {
+      if (request === historyRequest.current) setHistoryBusy(false);
+    }
+  }
   function focusTask(taskId: string) {
     const index = messages.findLastIndex(
       (message) => message.taskId === taskId && isTaskOutputMessage(message),
     );
     scroll.pause();
-    if (index >= 0) setCount((current) => Math.max(current, messages.length - index));
-    setFocusTaskId(taskId);
+    const oldResult = index < 0 && room && data.browserHistory?.taskRuns[taskId]?.at(-1);
+    if (oldResult && !active.some((task) => task.id === taskId)) {
+      const request = ++historyRequest.current;
+      void api<Message>(`/rooms/${encodeURIComponent(room!.id)}/history/${encodeURIComponent(oldResult.id)}`)
+        .then((message) => {
+          if (request === historyRequest.current) setFocusedResult(message);
+        })
+        .catch((error) => {
+          if (request === historyRequest.current) toast(error.message, 'error');
+        });
+    } else {
+      if (index >= 0 && !historyWindow)
+        setCount((current) => Math.max(current, messages.length - index));
+      setFocusTaskId(taskId);
+    }
     if (window.innerWidth <= 1100) setActivityOpen(false);
   }
   const inputSelection = useRef({ room, data, connected });
@@ -802,6 +841,14 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
   ];
   return (
     <div className={`chat-workspace ${activityVisible ? 'with-activity' : ''}`}>
+      {focusedResult && (
+        <Modal title={t('過去の実行結果', 'Historical run result')} wide onClose={() => setFocusedResult(undefined)}>
+          <MessageItem message={focusedResult} bot={botsById.get(focusedResult.authorId)}
+            completed={tasksById.get(focusedResult.taskId ?? '')?.status === 'completed'}
+            contextLabel={describeMessageContext(getMessageContext(focusedResult, tasksById), botsById, locale)}
+            locale={locale} streaming={false} onTaskInput={selectTaskInput} />
+        </Modal>
+      )}
       <section className="conversation conversation-compact" aria-label={room.name}>
         <header className="room-header">
           <div className="room-heading">
@@ -1030,15 +1077,13 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
                     <span>{dateLabel(messages[0].createdAt, locale, true)}</span>
                   </div>
                 )}
-                {messages.length > count && (
+                {hasEarlier && (
                   <button
                     className="load-earlier"
-                    onClick={() => {
-                      scroll.pause();
-                      setCount((value) => value + 100);
-                    }}
+                    disabled={historyBusy}
+                    onClick={() => void loadEarlier()}
                   >
-                    {t('前のメッセージを表示', 'Load earlier messages')}
+                    {historyBusy ? t('読み込み中', 'Loading') : t('前のメッセージを表示', 'Load earlier messages')}
                   </button>
                 )}
                 {visibleMessages.map((message) => (

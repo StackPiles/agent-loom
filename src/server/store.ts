@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { HISTORY_INDEX_SQL } from './history-index-schema.js';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID, randomBytes, createCipheriv, createDecipheriv, createHmac } from 'node:crypto';
@@ -58,6 +59,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,data TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dedup(key TEXT PRIMARY KEY,created_at TEXT NOT NULL);
       PRAGMA user_version=1;`);
+      for (const sql of Object.values(HISTORY_INDEX_SQL))
+        this.db.exec(sql.replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '));
       for (const room of this.list<{ id: string }>('deletedRooms')) this.fencedRooms.add(room.id);
       try {
         chmodSync(join(this.dataDir, 'loom.sqlite'), 0o600);

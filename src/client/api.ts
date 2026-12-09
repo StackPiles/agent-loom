@@ -1,3 +1,4 @@
+import { applyBrowserHistoryPatch } from './browser-history';
 import type {
   Message,
   ReasoningPage,
@@ -41,7 +42,7 @@ export async function api<T = unknown>(
     ...(signal ? { signal } : {}),
     headers: {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      ...(path === '/state' && method === 'GET' ? { 'X-Loom-Protocol': '3' } : {}),
+      ...(path === '/state' && method === 'GET' ? { 'X-Loom-Protocol': '4' } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -124,7 +125,7 @@ export function subscribe(
   onEvent: (event: ServerEvent) => void,
   onConnected: (connected: boolean) => void,
 ) {
-  const stream = new EventSource('/api/events?protocol=3', { withCredentials: true });
+  const stream = new EventSource('/api/events?protocol=4', { withCredentials: true });
   stream.onopen = () => onConnected(true);
   stream.onerror = () => onConnected(false);
   stream.onmessage = (event) => {
@@ -171,7 +172,7 @@ export function applyEvent(current: Snapshot | null, event: ServerEvent): Snapsh
       }
       (next as unknown as Record<string, unknown>)[key] = values;
     }
-    return next;
+    return applyBrowserHistoryPatch(current, next, patch);
   }
   if (event.type === 'message_delta' && current) {
     const { messageId, delta } = event.data as { messageId: string; delta: string };

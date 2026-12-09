@@ -15,7 +15,7 @@ interface Limits {
 interface Client {
   response: ServerResponse;
   authorized: () => boolean;
-  protocol: 1 | 2 | 3;
+  protocol: 1 | 2 | 3 | 4;
   sender: BoundedSender;
   needsSnapshot: boolean;
 }
@@ -138,6 +138,8 @@ class BoundedSender {
 interface StreamHost {
   events: EventEmitter;
   getSnapshot(previewOnly?: boolean): Snapshot;
+  getBrowserSnapshot?(): Snapshot;
+  projectBrowserStatePatch?(patch: SnapshotPatch): SnapshotPatch;
   projectStatePatch?(patch: SnapshotPatch, previewOnly: boolean): SnapshotPatch;
 }
 
@@ -161,7 +163,7 @@ export class EventStreams {
     };
   }
 
-  add(response: ServerResponse, authorized: () => boolean, protocol: 1 | 2 | 3) {
+  add(response: ServerResponse, authorized: () => boolean, protocol: 1 | 2 | 3 | 4) {
     const client = { response, authorized, protocol, needsSnapshot: false } as Client;
     client.sender = new BoundedSender(
       response,
@@ -217,7 +219,10 @@ export class EventStreams {
 
   private sendSnapshot(client: Client) {
     if (!client.authorized()) return client.sender.close();
-    client.sender.send(this.encode('snapshot', this.host.getSnapshot(client.protocol === 3)));
+    const snapshot = client.protocol === 4 && this.host.getBrowserSnapshot
+      ? this.host.getBrowserSnapshot()
+      : this.host.getSnapshot(client.protocol >= 3);
+    client.sender.send(this.encode('snapshot', snapshot));
   }
 
   private broadcast = (type: ServerEvent['type'], data: ServerEvent['data']) => {
@@ -227,7 +232,7 @@ export class EventStreams {
         return false;
       }
       if (type === 'state_patch' && client.protocol === 1) return false;
-      if (client.protocol === 3 && (type === 'message_reasoning_delta' || type === 'message_delta' || type === 'message_updated')) return false;
+      if (client.protocol >= 3 && (type === 'message_reasoning_delta' || type === 'message_delta' || type === 'message_updated')) return false;
       // Heartbeats are dispensable and must not consume a stalled queue.
       return type !== 'heartbeat' || client.sender.idle;
     });
@@ -235,12 +240,14 @@ export class EventStreams {
     if (type === 'state_patch' && this.host.projectStatePatch) {
       // Encode only the projection(s) that have subscribers. Protocol 3 never
       // pays the cost of reading a legacy client's full bounded prefix.
-      for (const protocol of [2, 3] as const) {
+      for (const protocol of [2, 3, 4] as const) {
         const group = clients.filter((client) => client.protocol === protocol);
         if (!group.length) continue;
         const frame = this.encode(
           type,
-          this.host.projectStatePatch(data as SnapshotPatch, protocol === 3),
+          protocol === 4 && this.host.projectBrowserStatePatch
+            ? this.host.projectBrowserStatePatch(data as SnapshotPatch)
+            : this.host.projectStatePatch(data as SnapshotPatch, protocol >= 3),
         );
         for (const client of group) client.sender.send(frame);
       }
@@ -278,7 +285,7 @@ export class EventStreams {
       const wanted =
         type === 'state_patch'
           ? patches
-          : [...this.clients].some((client) => client.protocol !== 3);
+          : [...this.clients].some((client) => client.protocol < 3);
       const existing = this.forwards.get(type);
       if (wanted && !existing) {
         const forward = (data: ServerEvent['data']) => this.broadcast(type, data);

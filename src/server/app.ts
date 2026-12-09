@@ -465,12 +465,10 @@ export async function createApp(options: AppOptions) {
       reply.header('Set-Cookie', 'loom_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
       return { ok: true };
     });
-    app.get('/api/state', async (req) =>
-      controller.getSnapshot(
-        req.headers['x-loom-protocol'] === '3' ||
-          (req.query as { protocol?: string }).protocol === '3',
-      ),
-    );
+    app.get('/api/state', async (req) => {
+      const requested = req.headers['x-loom-protocol'] ?? (req.query as { protocol?: string }).protocol;
+      return requested === '4' ? controller.getBrowserSnapshot() : controller.getSnapshot(requested === '3');
+    });
     app.get('/api/events', async (req, reply) => {
       reply.hijack();
       reply.raw.writeHead(200, {
@@ -481,7 +479,7 @@ export async function createApp(options: AppOptions) {
         'X-Content-Type-Options': 'nosniff',
       });
       const requested = (req.query as { protocol?: string }).protocol;
-      const protocol = requested === '3' ? 3 : requested === '2' ? 2 : 1;
+      const protocol = requested === '4' ? 4 : requested === '3' ? 3 : requested === '2' ? 2 : 1;
       eventStreams.add(reply.raw, () => authenticated(req.headers), protocol);
     });
     registerWorkspacePickerRoutes(app, options.folderPicker);
