@@ -2,7 +2,7 @@
 
 ## Status
 
-Phase 1 establishes an opt-in measurement baseline. Phase 2a adds the isolated reasoning storage implementation and integrity tests. It is deliberately not connected to the Controller or production message migration yet. The existing 64,000-character runtime limit, client projections, production data retention and application update version remain unchanged. The entire feature set is intended to ship together as v0.24.0, after integration, migration and end-to-end validation.
+Phase 1 establishes an opt-in measurement baseline. Phase 2a adds isolated reasoning storage; Phase 2b connects the Controller, preview protocol 3 and paginated detail API while preserving protocols 1 and 2. Phase 3 adds the native reasoning reader. The changes are under development and CI verification; proactive migration, full history pagination, retention policy and end-to-end performance validation remain outstanding. The entire feature set is intended to ship together as v0.24.0.
 
 ### Phase 2a storage contract
 

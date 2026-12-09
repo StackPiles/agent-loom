@@ -88,7 +88,7 @@ export interface RuntimeHost {
     | 'saveDraft'
     | 'sendDraft'
   >;
-  getSnapshot(): Snapshot;
+  getSnapshot(previewOnly?: boolean): Snapshot;
   /** Current point reads for operation guards; never hydrate unrelated conversation history. */
   getSettings?(): Settings;
   getBot?(id: string): Bot | undefined;

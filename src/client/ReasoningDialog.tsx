@@ -89,6 +89,7 @@ export function ReasoningDialog({
             truncated = page.truncated;
             // Yield after each network response; never concatenate a page twice.
             ready = true;
+            if (page.hasMore) setState({ text, total, truncated, ready });
           } while (page.hasMore);
           setState({ text, total, truncated, ready });
         }
@@ -114,6 +115,7 @@ export function ReasoningDialog({
     state.ready &&
     state.text.length === state.total &&
     state.text.length >= target.current.length &&
+    connected !== false &&
     !state.error;
   const raw = state.text.length > MARKDOWN_UNITS;
   const phaseLabel =

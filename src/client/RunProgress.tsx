@@ -80,7 +80,7 @@ export function RunProgress({
     !!task && currentRun && ['stopped', 'interrupted', 'failed'].includes(task.status);
   const [expanded, setExpanded] = useState(running || pending.length > 0);
   const [busy, setBusy] = useState(false);
-  if (!task && !activities.length && !approvals.length && !currentMessage?.reasoning) return null;
+  if (!task && !activities.length && !approvals.length && !currentMessage?.reasoning && !currentMessage?.reasoningLength && !currentMessage?.reasoningTruncated) return null;
   const latest = activities.at(-1);
   const waiting = running
     ? data.queue.waitingTasks?.find((item) => item.taskId === taskId)
@@ -431,6 +431,9 @@ const Reasoning = memo(
         >
           <Markdown>{message.reasoning || ''}</Markdown>
         </div>
+        {(message.reasoningLength ?? 0) > (message.reasoning?.length ?? 0) && (
+          <p className="reasoning-limit">{t('直近の推論を表示しています。全文表示から保存済みの推論を確認できます。', 'Showing a recent preview. Open full text to read all retained reasoning.')}</p>
+        )}
         {message.reasoningTruncated && (
           <p className="reasoning-limit">
             {t('一部の推論は保存されていません。', 'Some reasoning was not saved.')}

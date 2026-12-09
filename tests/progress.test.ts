@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server/app.js';
 import { Controller, REASONING_CHAR_LIMIT } from '../src/server/controller.js';
+import { readMessageReasoningPage, REASONING_PREVIEW_UNITS } from '../src/server/reasoning-storage.js';
 import type { Message, ServerEvent, Snapshot } from '../src/shared/types.js';
 
 async function fixture(t: TestContext) {
@@ -49,14 +50,19 @@ test('reasoning streams separately, is bounded and remains attached to the origi
   f.controller.appendReasoning(f.message.id, 'Provider reasoning. ');
   f.controller.appendMessage(f.message.id, 'The answer.');
   assert.equal(f.store.get<Message>('messages', f.message.id)?.body, 'The answer.');
-  assert.equal(f.store.get<Message>('messages', f.message.id)?.reasoning, 'Provider reasoning. ');
+  assert.equal(f.store.get<Message>('messages', f.message.id)?.reasoning, undefined);
+  assert.equal(readMessageReasoningPage(f.store, f.message.id, 0)?.text, 'Provider reasoning. ');
   assert.equal(deltas.length, 1);
   f.controller.appendReasoning(f.message.id, 'x'.repeat(REASONING_CHAR_LIMIT * 2));
   f.controller.appendReasoning(f.message.id, 'Must not grow further.');
-  const bounded = f.store.get<Message>('messages', f.message.id)!;
+  const bounded = f.controller.getSnapshot(false).messages.find((message) => message.id === f.message.id)!;
   assert.equal(bounded.reasoning?.length, REASONING_CHAR_LIMIT);
   assert.equal(bounded.reasoningTruncated, true);
   assert.equal(deltas.length, 2);
+  const preview = f.controller.getSnapshot(true).messages.find((message) => message.id === f.message.id)!;
+  assert.equal(preview.reasoning?.length, REASONING_PREVIEW_UNITS);
+  assert.equal(preview.reasoningLength, 'Provider reasoning. '.length + REASONING_CHAR_LIMIT * 2 + 'Must not grow further.'.length);
+  assert.equal(preview.reasoningTruncated, false);
   f.controller.updateMessage(f.message.id, { reasoningStatus: 'complete', status: 'complete' });
   assert.equal(patches.length, 1);
   const next = f.controller.addMessage({
@@ -200,4 +206,28 @@ test('settings accept smart permissions and power-of-two bounds without changing
     ).statusCode,
     400,
   );
+});
+
+test('reasoning detail route returns exact bounded pages for new and old messages', async (t) => {
+  const f = await fixture(t);
+  const original = 'first 😀 ' + 'x'.repeat(70_000) + '最後';
+  f.controller.appendReasoning(f.message.id, original);
+  f.controller.updateMessage(f.message.id, { reasoningStatus: 'complete', status: 'complete' });
+  const path = '/api/messages/' + f.message.id + '/reasoning';
+  const first = await f.app.inject({ method: 'GET', url: path });
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.headers['cache-control'], 'no-store');
+  const page = first.json();
+  assert.equal(page.offset, 0);
+  assert.equal(page.hasMore, true);
+  const last = (await f.app.inject({ method: 'GET', url: path + '?offset=' + page.nextOffset })).json();
+  assert.equal(page.text + last.text, original);
+  assert.equal(last.hasMore, false);
+  assert.equal(last.truncated, false);
+  assert.equal((await f.app.inject({ method: 'GET', url: path + '?offset=-1' })).statusCode, 400);
+  assert.equal((await f.app.inject({ method: 'GET', url: path + '?limit=65537' })).statusCode, 400);
+  const old = f.controller.addMessage({ ...f.message, status: 'complete', reasoning: 'Old text', reasoningStatus: 'complete' });
+  const legacy = (await f.app.inject({ method: 'GET', url: '/api/messages/' + old.id + '/reasoning?offset=4&limit=4' })).json();
+  assert.equal(legacy.text, 'text');
+  assert.equal(f.store.get<Message>('messages', old.id)?.reasoning, 'Old text');
 });

@@ -202,6 +202,7 @@ export function migrateMessageReasoning(store: Store, messageId: string): Reason
       if (message.reasoning !== undefined) throw invalid();
       return existing;
     }
+    if (message.reasoningStorage === 'chunks') throw invalid();
     if (message.reasoning === undefined && !message.reasoningTruncated) return undefined;
     const legacy = message.reasoning ?? '';
     // Lossless migration must not apply the new-write cap to an older record.
@@ -233,6 +234,7 @@ export function appendStoredReasoning(
   return transaction(store, () => {
     let message = getMessage(store, messageId);
     let index = readIndex(store, message);
+    if (!index && message.reasoningStorage === 'chunks') throw invalid();
     if (!index && (message.reasoning !== undefined || message.reasoningTruncated)) {
       index = migrateMessageReasoning(store, messageId);
       message = getMessage(store, messageId);
@@ -300,12 +302,17 @@ export function validateReasoningArchiveRecord(
   kind: string,
   id: string,
 ): void {
+  if (kind === 'messages') {
+    const message = store.get<Message>('messages', id);
+    if (message?.reasoningStorage === 'chunks' && !readIndex(store, message)) throw invalid();
+    return;
+  }
   if (kind !== REASONING_INDEX_KIND && kind !== REASONING_CHUNK_KIND) return;
   const row = store.get<ReasoningIndex | ReasoningChunk>(kind, id);
   if (!row || typeof row.messageId !== 'string' || !row.messageId) throw invalid();
   const message = getMessage(store, row.messageId);
   const index = readIndex(store, message);
-  if (!index || message.reasoning !== undefined || !sameScope(row, message)) throw invalid();
+  if (!index || message.reasoningStorage !== 'chunks' || message.reasoning !== undefined || !sameScope(row, message)) throw invalid();
   if (message.reasoningTruncated && !index.truncated) throw invalid();
   if (kind === REASONING_CHUNK_KIND) {
     const chunk = row as ReasoningChunk;

@@ -431,3 +431,63 @@ test('rendered bot prose does not turn raw HTML or unsafe links into active cont
   await mount(data, 'inbox');
   assertInert(element('.notification-body'));
 });
+
+test('full reasoning reader opens independently, fetches saved pages, copies and closes', async () => {
+  const data = fixture();
+  const original = '## Full history\n\nFirst page. Last page.';
+  data.messages[0] = {
+    ...data.messages[0],
+    reasoning: 'Last page.',
+    reasoningLength: original.length,
+    reasoningStatus: 'complete',
+    status: 'complete',
+  };
+  data.tasks[0] = { ...data.tasks[0], status: 'completed' };
+  const requests: number[] = [];
+  const oldFetch = globalThis.fetch;
+  const oldClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  let copied = '';
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => { copied = text; } },
+  });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input), 'http://localhost:3210');
+    assert.equal(url.pathname, '/api/messages/message/reasoning');
+    const offset = Number(url.searchParams.get('offset'));
+    requests.push(offset);
+    const nextOffset = Math.min(offset + 20, original.length);
+    return new Response(JSON.stringify({
+      offset, nextOffset, totalLength: original.length,
+      text: original.slice(offset, nextOffset), truncated: false,
+      hasMore: nextOffset < original.length,
+    }), { headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    await mount(data);
+    assert.equal(requests.length, 0, 'closed preview must not load full text');
+    const opener = element<HTMLButtonElement>('.reasoning-open-button');
+    const panel = element<HTMLDetailsElement>('.reasoning-panel');
+    const wasOpen = panel.open;
+    opener.focus();
+    await act(async () => opener.click());
+    const modal = element<HTMLDialogElement>('.reasoning-reader-modal');
+    assert.ok(modal.open);
+    assert.deepEqual(requests, [0, 20]);
+    assert.equal(element('h2', element('.reasoning-reader-scroll', modal)).textContent, 'Full history');
+    assert.equal(panel.open, wasOpen);
+    const copy = Array.from(modal.querySelectorAll('button')).find((button) => button.textContent?.includes('Copy full text'))!;
+    assert.equal(copy.disabled, false);
+    await act(async () => copy.click());
+    assert.equal(copied, original);
+    await act(async () => modal.dispatchEvent(new Event('cancel', { cancelable: true })));
+    assert.equal(document.querySelector('.reasoning-reader-modal'), null);
+    assert.equal(document.activeElement, opener);
+    assert.equal(panel.open, wasOpen);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldClipboard) Object.defineProperty(navigator, 'clipboard', oldClipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    if (root) { await act(async () => root!.unmount()); root = undefined; }
+  }
+});
