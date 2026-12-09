@@ -632,15 +632,16 @@ export function createRuntime(host: RuntimeHost): Runtime {
       if (reasoningTruncated) return;
       const separator = reasoningCharacters > 0 && reasoningBlock !== block ? '\n\n' : '';
       reasoningBlock = block;
-      const available = Math.max(0, MAX_REASONING_CHARS - reasoningCharacters);
+      const available = Math.max(0, (host.reasoningStorageLimit ?? MAX_REASONING_CHARS) - reasoningCharacters);
       const value = `${separator}${delta}`;
       let accepted = value.slice(0, available);
       if (accepted.length < value.length && /[\uD800-\uDBFF]$/.test(accepted))
         accepted = accepted.slice(0, -1);
-      if (accepted) {
-        reasoningCharacters += accepted.length;
-        host.appendReasoning(messageId, accepted);
-      }
+      if (accepted) reasoningCharacters += accepted.length;
+      // The chunk-backed host must see the overflow too so its persisted index
+      // records the exact truncation boundary. Legacy hosts keep the old contract.
+      if (host.reasoningStorageLimit !== undefined) host.appendReasoning(messageId, value);
+      else if (accepted) host.appendReasoning(messageId, accepted);
       if (accepted.length < value.length && !reasoningTruncated) {
         reasoningTruncated = true;
         host.updateMessage(messageId, { reasoningTruncated: true });
