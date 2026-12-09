@@ -110,3 +110,63 @@ test('browser snapshot bounds the live window and retains explicitly loaded olde
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('targeted model context preserves the legacy prompt projection and persisted ordering', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loom-model-context-history-'));
+  const store = new Store(root);
+  let controller: Controller | undefined;
+  try {
+    store.seed();
+    controller = new Controller(store);
+    const { readRuntimeConversation, readRuntimeTask, readRuntimeRoom, readPendingApprovalTasks } =
+      await import('../src/server/runtime/history-reads.js');
+    const { roomConversationContext, taskRequestContext } = await import('../src/server/runtime/tools.js');
+    const stamp = '2026-01-01T00:00:00.000Z';
+    const parent: Task = {
+      id: 'parent', roomId: 'room_lounge', botId: 'bot_nova', rootTaskId: 'parent',
+      depth: 0, kind: 'chat', status: 'completed', prompt: 'original', output: 'done',
+      createdAt: stamp, updatedAt: stamp, inputTokens: 0, outputTokens: 0,
+    };
+    const task: Task = { ...parent, id: 'child', botId: 'bot_aster', parentTaskId: parent.id, depth: 1, status: 'queued' };
+    store.put('tasks', parent);
+    store.put('tasks', task);
+    store.put('tasks', { ...parent, id: 'other-task', roomId: 'other-room', rootTaskId: 'other-task' });
+    for (let i = 0; i < 120; i++) {
+      store.put('messages', {
+        id: 'context_' + i, roomId: i % 5 === 0 ? 'other-room' : task.roomId,
+        authorType: i % 3 === 0 ? 'user' : 'bot',
+        authorId: i % 3 === 0 ? 'user' : parent.botId,
+        taskId: i % 7 === 0 ? task.id : parent.id,
+        status: i % 11 === 0 ? 'streaming' : 'complete',
+        body: 'message ' + i,
+        createdAt: stamp,
+        ...(i % 3 === 0 ? { targetBotIds: [task.botId] } : {}),
+      } satisfies Message);
+    }
+    store.db.exec("UPDATE objects SET created_at='2026-01-01T00:00:00.000Z' WHERE kind='messages'");
+    const snapshot = controller.getSnapshot(true);
+    for (const exclude of [undefined, task.id]) {
+      const legacy = snapshot.messages.filter((message) => message.roomId === task.roomId &&
+        message.status === 'complete' && (exclude === undefined || message.taskId !== exclude)).slice(-12);
+      const scoped = readRuntimeConversation(controller, task, 12, exclude);
+      assert.deepEqual(scoped.messages.map((message) => message.id), legacy.map((message) => message.id));
+      assert.equal(roomConversationContext(scoped, scoped.messages, 2500, 14000),
+        roomConversationContext(snapshot, legacy, 2500, 14000));
+      assert.deepEqual(taskRequestContext(task, scoped), taskRequestContext(task, snapshot));
+      assert.ok(!scoped.tasks.some((candidate) => candidate.id === 'other-task'));
+    }
+    const legacyStartup = snapshot.tasks.filter((candidate) => candidate.status === 'queued');
+    assert.deepEqual(controller.getRuntimeStartupState().tasks, legacyStartup);
+    store.put('approvals', { id: 'pending_approval', taskId: task.id, status: 'pending' });
+    store.put('approvals', { id: 'old_approval', taskId: parent.id, status: 'approved' });
+    controller.getSnapshot = () => { throw new Error('Unexpected full snapshot read'); };
+    assert.equal(readRuntimeTask(controller, 'missing'), undefined);
+    assert.equal(readRuntimeRoom(controller, 'missing'), undefined);
+    assert.deepEqual([...readPendingApprovalTasks(controller)], [task.id]);
+    assert.equal(readRuntimeConversation(controller, task, 12).messages.length, 12);
+  } finally {
+    try { await controller?.shutdown(); }
+    finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+  }
+});

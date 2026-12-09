@@ -230,6 +230,58 @@ export class Controller implements RuntimeHost {
     const account = this.store.get<ServiceAccount>('serviceAccounts', id);
     return account ? publicServiceAccount(this.store, account) : undefined;
   }
+  /** Only the runtime admission state, not completed history or display records. */
+  getRuntimeStartupState(): Pick<Snapshot, 'settings' | 'rooms' | 'tasks'> {
+    const tasks = this.store.db.prepare(
+      "SELECT data FROM objects WHERE kind='tasks' AND json_extract(data,'$.status')='queued' ORDER BY created_at,id",
+    ).all() as { data: string }[];
+    return { settings: this.store.settings(), rooms: this.store.list<Room>('rooms'),
+      tasks: tasks.map((row) => JSON.parse(row.data) as Task) };
+  }
+  listPendingApprovalTaskIds(): string[] {
+    const rows = this.store.db.prepare(
+      "SELECT DISTINCT json_extract(data,'$.taskId') AS taskId FROM objects WHERE kind='approvals' AND json_extract(data,'$.status')='pending' AND json_type(data,'$.taskId')='text'",
+    ).all() as { taskId: string }[];
+    return rows.map((row) => row.taskId);
+  }
+  readConversationContext(task: Task, limit: number, excludeTaskId?: string): Pick<Snapshot, 'bots' | 'tasks' | 'messages'> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new RangeError('Invalid conversation context limit.');
+    const rows = (excludeTaskId === undefined
+      ? this.store.db.prepare(
+          "SELECT data FROM objects WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.status')='complete' ORDER BY created_at DESC,rowid DESC LIMIT ?",
+        ).all(task.roomId, limit)
+      : this.store.db.prepare(
+          "SELECT data FROM objects WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.status')='complete' AND json_extract(data,'$.taskId') IS NOT ? ORDER BY created_at DESC,rowid DESC LIMIT ?",
+        ).all(task.roomId, excludeTaskId, limit)) as { data: string }[];
+    // Exactly the previous chronological, completed-message selection. Model
+    // prompt rendering uses bodies, provenance and attachment references, not
+    // provider reasoning or successful tool logs.
+    const messages = rows.reverse().map((row) => {
+      const message = JSON.parse(row.data) as Message;
+      const { reasoning: _reasoning, reasoningStorage: _storage, ...canonical } = message;
+      return message.attachments?.length
+        ? { ...canonical, attachments: message.attachments.map((image) => imageWithStorage(this.store, image)) }
+        : canonical;
+    });
+    const ids = new Set<string>([task.id]);
+    if (task.parentTaskId) ids.add(task.parentTaskId);
+    for (const message of messages) if (message.taskId) ids.add(message.taskId);
+    const tasks = new Map<string, Task>();
+    for (const id of ids) {
+      const saved = this.getTask(id);
+      if (saved) tasks.set(id, saved);
+    }
+    // getTaskRequestSource examines exactly one persisted parent, with its
+    // existing room/bot/root/depth checks. Preserve invalid/missing provenance.
+    for (const saved of [...tasks.values()]) {
+      if (saved.parentTaskId && !tasks.has(saved.parentTaskId)) {
+        const parent = this.getTask(saved.parentTaskId);
+        if (parent) tasks.set(parent.id, parent);
+      }
+    }
+    return { bots: this.store.list<Bot>('bots'), tasks: [...tasks.values()], messages };
+  }
   getSnapshot(previewOnly = false, paged = false): Snapshot {
     const s = this.store;
     const rooms = s.list<Room>('rooms');

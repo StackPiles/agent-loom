@@ -74,6 +74,10 @@ export interface RuntimeSecrets {
 }
 /** Internal lifecycle context, never accepted from owner or model task inputs. */
 export type TaskUpdateCause = 'update_checkpoint';
+/** Metadata and complete recent messages needed for model context, never UI page state. */
+export type RuntimeConversation = Pick<Snapshot, 'bots' | 'tasks' | 'messages'>;
+export type RuntimeStartupState = Pick<Snapshot, 'settings' | 'rooms' | 'tasks'>;
+
 export interface RuntimeHost {
   dataDir: string;
   browser?: BrowserManager;
@@ -94,6 +98,10 @@ export interface RuntimeHost {
   getBot?(id: string): Bot | undefined;
   getRoom?(id: string): Room | undefined;
   getTask?(id: string): Task | undefined;
+  /** Only queued tasks are needed for startup recovery. */
+  getRuntimeStartupState?(): RuntimeStartupState;
+  listPendingApprovalTaskIds?(): string[];
+  readConversationContext?(task: Task, limit: number, excludeTaskId?: string): RuntimeConversation;
   releaseContextHold?(taskId: string): void;
   /** Public service projection only; credentials remain behind readServiceCredentialForBot. */
   getServiceAccount?(id: string): ServiceAccount | undefined;
