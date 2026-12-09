@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Message } from '../src/shared/types.js';
 import { Store } from '../src/server/store.js';
+import { planRoomDeletion, purgeRoomData } from '../src/server/room-deletion-data.js';
+import { inspectArchiveDatabase } from '../src/server/data-transfer-archive.js';
 import {
   appendStoredReasoning,
   getStoredReasoningIndex,
@@ -207,6 +209,59 @@ test('committed chunks survive a clean close and reopen; a second migration is a
     assert.equal(readAll(store, message.id), text);
     appendStoredReasoning(store, message.id, '追加');
     assert.equal(readAll(store, message.id), text + '追加');
+  } finally {
+    try {
+      store?.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('room deletion removes only its reasoning storage and fences late writes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loom-reasoning-room-delete-'));
+  const store = new Store(root);
+  try {
+    store.seed();
+    const first = fixture(store, 'msg_deleted');
+    const second = fixture(store, 'msg_retained', { roomId: 'room_other', taskId: 'task_other' });
+    appendStoredReasoning(store, first.id, 'removed reasoning');
+    appendStoredReasoning(store, second.id, 'retained reasoning');
+    const plan = planRoomDeletion(store, first.roomId);
+    assert.ok(plan.records.some((row) => row.kind === REASONING_INDEX_KIND && row.id === first.id));
+    assert.ok(plan.records.some((row) => row.kind === REASONING_CHUNK_KIND));
+    assert.ok(!plan.records.some((row) => row.id === second.id));
+    store.fenceRoomDeletion(first.roomId, plan.records);
+    await purgeRoomData(store, plan);
+    assert.equal(store.get('messages', first.id), undefined);
+    assert.equal(store.get(REASONING_INDEX_KIND, first.id), undefined);
+    assert.equal(store.list(REASONING_CHUNK_KIND).length, 1);
+    assert.equal(readAll(store, second.id), 'retained reasoning');
+    assert.throws(() => appendStoredReasoning(store, first.id, 'late delta'), /not found/i);
+  } finally {
+    try {
+      store.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('encrypted transfer database inspection accepts valid chunks and rejects damaged chunks', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loom-reasoning-archive-'));
+  let store: Store | undefined;
+  try {
+    store = new Store(root);
+    store.seed();
+    const message = fixture(store, 'msg_export', { taskId: undefined });
+    appendStoredReasoning(store, message.id, '保存内容😀'.repeat(1800));
+    const chunk = store.list<{ id: string; text: string }>(REASONING_CHUNK_KIND)[0]!;
+    store.close();
+    await inspectArchiveDatabase(root, process.platform);
+    store = new Store(root);
+    store.patch<{ id: string; text: string }>(REASONING_CHUNK_KIND, chunk.id, { text: 'invalid' });
+    store.close();
+    await assert.rejects(inspectArchiveDatabase(root, process.platform), /invalid reasoning storage/);
   } finally {
     try {
       store?.close();
