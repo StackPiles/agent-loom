@@ -7,6 +7,7 @@ import {
   Copy,
   FolderOpen,
   LoaderCircle,
+  Maximize2,
   MessageSquareText,
   MessageSquarePlus,
   ShieldCheck,
@@ -20,6 +21,7 @@ import { isTaskOutputMessage } from '../shared/message-context.js';
 import { activeStatuses, dateLabel, useApp, type Locale } from './context';
 import { Button, Markdown, Status } from './components';
 import { ApprovalCard } from './ApprovalCard';
+import { ReasoningDialog } from './ReasoningDialog';
 import { getTaskStatus } from './task-status';
 import { TaskScheduling, taskQueueDetail } from './TaskScheduling';
 import { TaskRecoveryActions } from './TaskRecovery';
@@ -215,9 +217,9 @@ export function RunProgress({
           <code>{task.workspacePath}</code>
         </div>
       )}
-      {currentMessage?.reasoning && (
-        <Reasoning message={currentMessage} locale={locale} phase={reasoningPhase} />
-      )}
+      {currentMessage && (currentMessage.reasoning || currentMessage.reasoningLength || currentMessage.reasoningTruncated) ? (
+        <Reasoning key={currentMessage.id} message={currentMessage} locale={locale} phase={reasoningPhase} />
+      ) : null}
       {activities.length > 0 && (
         <details
           className="run-steps"
@@ -390,6 +392,7 @@ const Reasoning = memo(
     phase: 'streaming' | 'complete' | 'interrupted' | 'unconfirmed';
   }) {
     const [expanded, setExpanded] = useState(phase === 'streaming');
+    const [readerOpen, setReaderOpen] = useState(false);
     const scroll = useRef<HTMLDivElement>(null);
     const follow = useRef(true);
     const t = (ja: string, en: string) => (locale === 'ja' ? ja : en);
@@ -397,6 +400,7 @@ const Reasoning = memo(
       if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     }, [message.reasoning, expanded]);
     return (
+      <div className="reasoning-panel-wrap">
       <details
         className="reasoning-panel"
         open={expanded}
@@ -429,16 +433,29 @@ const Reasoning = memo(
         </div>
         {message.reasoningTruncated && (
           <p className="reasoning-limit">
-            {t('推論の表示上限に達しました。', 'The reasoning display limit was reached.')}
+            {t('一部の推論は保存されていません。', 'Some reasoning was not saved.')}
           </p>
         )}
       </details>
+      <Button
+        type="button"
+        variant="ghost"
+        className="reasoning-open-button"
+        icon={Maximize2}
+        onClick={() => setReaderOpen(true)}
+      >
+        {t('全文表示', 'View full text')}
+      </Button>
+      {readerOpen && <ReasoningDialog message={message} phase={phase} onClose={() => setReaderOpen(false)} />}
+      </div>
     );
   },
   (previous, next) =>
     previous.locale === next.locale &&
     previous.phase === next.phase &&
+    previous.message.id === next.message.id &&
     previous.message.reasoning === next.message.reasoning &&
+    previous.message.reasoningLength === next.message.reasoningLength &&
     previous.message.reasoningStatus === next.message.reasoningStatus &&
     previous.message.reasoningTruncated === next.message.reasoningTruncated,
 );
