@@ -39,7 +39,10 @@ export async function api<T = unknown>(
     method,
     credentials: 'same-origin',
     ...(signal ? { signal } : {}),
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(path === '/state' && method === 'GET' ? { 'X-Loom-Protocol': '3' } : {}),
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = await response.json().catch(() => null);

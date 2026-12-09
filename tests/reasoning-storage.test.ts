@@ -10,6 +10,7 @@ import { planRoomDeletion, purgeRoomData } from '../src/server/room-deletion-dat
 import { inspectArchiveDatabase } from '../src/server/data-transfer-archive.js';
 import {
   appendStoredReasoning,
+  compressStoredReasoning,
   getStoredReasoningIndex,
   migrateMessageReasoning,
   readStoredReasoningPage,
@@ -295,4 +296,34 @@ test('bounded migration retains skipped live messages and is idempotent across p
     assert.equal(store.get<Message>('messages', live.id)?.reasoning, live.reasoning);
     const repeated = migrateLegacyReasoningBatch(store, 0, reasoningMigrationHighWater(store), 256);
     assert.equal(repeated.migrated, 0);
+  }));
+
+test('lossless compression preserves every UTF-16 unit, answer, offset and archive validation', () =>
+  withStore((store) => {
+    const original = 'あ'.repeat(REASONING_CHUNK_UNITS - 1) + '😀' + '反復記録'.repeat(5000);
+    const message = fixture(store, 'msg_compress', { reasoning: original });
+    migrateMessageReasoning(store, message.id);
+    const canonical = store.get('messages', message.id);
+    const result = compressStoredReasoning(store, message.id);
+    assert.ok(result.chunks > 0);
+    assert.ok(result.savedBytes > 0);
+    assert.equal(readAll(store, message.id), original);
+    assert.deepEqual(store.get('messages', message.id), canonical);
+    assert.deepEqual(compressStoredReasoning(store, message.id), { chunks: 0, savedBytes: 0 });
+    validateReasoningArchiveRecord(store, REASONING_INDEX_KIND, message.id);
+    const chunk = store.list<{ id: string; gzip?: string }>(REASONING_CHUNK_KIND).find((row) => row.gzip)!;
+    validateReasoningArchiveRecord(store, REASONING_CHUNK_KIND, chunk.id);
+    assert.throws(() => appendStoredReasoning(store, message.id, 'late'), /compressed/i);
+    store.patch(REASONING_CHUNK_KIND, chunk.id, { gzip: 'AAAA' });
+    assert.throws(() => readStoredReasoningPage(store, message.id, 0), /damaged/);
+  }));
+
+test('compression rejects streaming reasoning without modifying the original', () =>
+  withStore((store) => {
+    const message = fixture(store, 'msg_compress_live', { status: 'streaming', reasoningStatus: 'streaming' });
+    appendStoredReasoning(store, message.id, 'live'.repeat(1000));
+    const chunks = store.list(REASONING_CHUNK_KIND);
+    assert.throws(() => compressStoredReasoning(store, message.id), /settled/);
+    assert.deepEqual(store.list(REASONING_CHUNK_KIND), chunks);
+    assert.equal(readAll(store, message.id), 'live'.repeat(1000));
   }));

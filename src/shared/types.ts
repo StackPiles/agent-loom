@@ -219,6 +219,12 @@ export interface Message {
   reasoningTruncated?: boolean;
   attachments?: GeneratedImage[];
 }
+export interface RoomHistoryPage {
+  /** Oldest to newest, in canonical storage order. */
+  messages: Message[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
 export interface ReasoningPage {
   offset: number;
   nextOffset: number;

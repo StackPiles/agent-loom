@@ -462,7 +462,10 @@ export async function createApp(options: AppOptions) {
       return { ok: true };
     });
     app.get('/api/state', async (req) =>
-      controller.getSnapshot((req.query as { protocol?: string }).protocol === '3'),
+      controller.getSnapshot(
+        req.headers['x-loom-protocol'] === '3' ||
+          (req.query as { protocol?: string }).protocol === '3',
+      ),
     );
     app.get('/api/events', async (req, reply) => {
       reply.hijack();

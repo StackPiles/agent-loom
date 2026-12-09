@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import type { Message, ReasoningPage } from '../shared/types.js';
 export type { ReasoningPage } from '../shared/types.js';
 import type { Store } from './store.js';
@@ -33,13 +34,17 @@ export interface ReasoningIndex extends Scope {
   preview: string;
   /** True if any provider text was already lost or the storage safety cap was reached. */
   truncated: boolean;
+  /** A completed display record has been considered for lossless compression. */
+  compressedAt?: string;
 }
 
 interface ReasoningChunk extends Scope {
   id: string;
   version: 1;
   ordinal: number;
-  text: string;
+  text?: string;
+  /** Gzip of exact UTF-16LE code units, never UTF-8 (surrogates may span chunks). */
+  gzip?: string;
   sha256: string;
 }
 
@@ -84,7 +89,9 @@ function readIndex(store: ReasoningReader, message: Message): ReasoningIndex | u
     index.length > REASONING_MAX_UNITS ||
     typeof index.preview !== 'string' ||
     index.preview.length > Math.min(index.length, REASONING_PREVIEW_UNITS) ||
-    typeof index.truncated !== 'boolean'
+    typeof index.truncated !== 'boolean' ||
+    (index.compressedAt !== undefined &&
+      (typeof index.compressedAt !== 'string' || !Number.isFinite(Date.parse(index.compressedAt))))
   )
     throw invalid();
   return index;
@@ -95,7 +102,7 @@ function readChunk(
   message: Message,
   ordinal: number,
   totalLength: number,
-): ReasoningChunk {
+): ReasoningChunk & { text: string } {
   const id = chunkId(message.id, ordinal);
   const record = store.get<ReasoningChunk>(REASONING_CHUNK_KIND, id);
   const expected = Math.min(REASONING_CHUNK_UNITS, totalLength - ordinal * REASONING_CHUNK_UNITS);
@@ -105,13 +112,29 @@ function readChunk(
     record.version !== 1 ||
     !sameScope(record, message) ||
     record.ordinal !== ordinal ||
-    expected <= 0 ||
-    typeof record.text !== 'string' ||
-    record.text.length !== expected ||
-    record.sha256 !== digest(record.text)
+    expected <= 0
   )
     throw invalid();
-  return record;
+  let text: string;
+  if (typeof record.text === 'string' && record.gzip === undefined) {
+    text = record.text;
+  } else if (record.text === undefined && typeof record.gzip === 'string') {
+    // Bound both encoded input and expanded output, even for imported records.
+    if (record.gzip.length > REASONING_CHUNK_UNITS * 4) throw invalid();
+    try {
+      const encoded = Buffer.from(record.gzip, 'base64');
+      if (encoded.toString('base64') !== record.gzip) throw invalid();
+      const decoded = gunzipSync(encoded, { maxOutputLength: expected * 2 });
+      if (decoded.length !== expected * 2) throw invalid();
+      text = decoded.toString('utf16le');
+    } catch {
+      throw invalid();
+    }
+  } else {
+    throw invalid();
+  }
+  if (text.length !== expected || record.sha256 !== digest(text)) throw invalid();
+  return { ...record, text };
 }
 
 function getMessage(store: ReasoningReader, id: string): Message {
@@ -150,6 +173,7 @@ function writeDelta(
   delta: string,
 ): ReasoningIndex {
   if (!delta || index.truncated) return index;
+  if (index.compressedAt) throw new Error('Compressed reasoning cannot receive new deltas.');
   let accepted = delta.slice(0, REASONING_MAX_UNITS - index.length);
   const truncated = accepted.length < delta.length;
   if (truncated && /[\uD800-\uDBFF]$/.test(accepted)) accepted = accepted.slice(0, -1);
@@ -245,6 +269,45 @@ export function appendStoredReasoning(
     if (message.reasoningStorage !== 'chunks')
       store.patch<Message>('messages', message.id, { reasoningStorage: 'chunks' });
     return next;
+  });
+}
+
+/**
+ * Reversible, per-chunk compression of settled display data. The caller must
+ * enforce the task retention policy. No prompt, answer or operation data changes.
+ * Compression is committed as one transaction, with a byte-exact readback.
+ */
+export function compressStoredReasoning(
+  store: Store,
+  messageId: string,
+  compressedAt = new Date().toISOString(),
+): { chunks: number; savedBytes: number } {
+  if (!Number.isFinite(Date.parse(compressedAt))) throw new RangeError('Invalid compression time.');
+  return transaction(store, () => {
+    const message = getMessage(store, messageId);
+    const index = readIndex(store, message);
+    if (!index || index.compressedAt) return { chunks: 0, savedBytes: 0 };
+    if (message.status !== 'complete' || message.reasoningStatus !== 'complete' ||
+        message.reasoningStorage !== 'chunks' || message.reasoning !== undefined)
+      throw new Error('Only settled reasoning can be compressed.');
+    let chunks = 0;
+    let savedBytes = 0;
+    for (let ordinal = 0; ordinal * REASONING_CHUNK_UNITS < index.length; ordinal++) {
+      const record = readChunk(store, message, ordinal, index.length);
+      if (record.gzip !== undefined) continue;
+      const { text, ...rest } = record;
+      const gzip = gzipSync(Buffer.from(text, 'utf16le'), { level: 3 }).toString('base64');
+      const replacement: ReasoningChunk = { ...rest, gzip };
+      const saving = Buffer.byteLength(JSON.stringify(record)) -
+        Buffer.byteLength(JSON.stringify(replacement));
+      if (saving <= 0) continue;
+      store.put(REASONING_CHUNK_KIND, replacement);
+      if (readChunk(store, message, ordinal, index.length).text !== text) throw invalid();
+      chunks++;
+      savedBytes += saving;
+    }
+    store.put(REASONING_INDEX_KIND, { ...index, compressedAt });
+    return { chunks, savedBytes };
   });
 }
 

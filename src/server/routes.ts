@@ -1,3 +1,4 @@
+import { readRoomHistoryPage, ROOM_HISTORY_PAGE_SIZE } from './room-history.js';
 import { assertRoomWritable } from './room-state.js';
 import { readMessageReasoningPage, REASONING_PAGE_MAX_UNITS } from './reasoning-storage.js';
 import type { RoomDeletionService } from './room-deletion.js';
@@ -107,6 +108,15 @@ function prepareRoomWorkspace(value: string): string {
 
 export function registerRoutes(app: FastifyInstance, context: RouteContext) {
   const { store, controller } = context;
+  app.get('/api/rooms/:id/history', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const { before, limit } = z.object({
+      before: short.optional(),
+      limit: z.coerce.number().int().min(1).max(ROOM_HISTORY_PAGE_SIZE).default(ROOM_HISTORY_PAGE_SIZE),
+    }).strict().parse(req.query);
+    reply.header('Cache-Control', 'no-store');
+    return readRoomHistoryPage(store, id, before, limit);
+  });
   app.get('/api/messages/:id/reasoning', async (req, reply) => {
     const { id } = z.object({ id: short }).parse(req.params);
     const { offset, limit } = z
