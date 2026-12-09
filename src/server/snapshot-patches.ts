@@ -5,6 +5,7 @@ import type { MailService } from './mail-accounts.js';
 import { publicServiceAccount } from './service-accounts.js';
 import { publicTaskInput, type StoredTaskInput } from './task-inputs.js';
 import type { Store, StoreChange } from './store.js';
+import { REASONING_INDEX_KIND } from './reasoning-storage.js';
 
 const collections = new Set<SnapshotCollection>([
   'bots',
@@ -39,8 +40,10 @@ export class SnapshotChanges {
       this.settings = true;
       return;
     }
-    if (!collections.has(change.kind as SnapshotCollection)) return;
-    const kind = change.kind as SnapshotCollection;
+    // An index write changes the message's public reasoning preview, but
+    // individual private chunks must never be broadcast.
+    const kind = (change.kind === REASONING_INDEX_KIND ? 'messages' : change.kind) as SnapshotCollection;
+    if (!collections.has(kind)) return;
     let ids = this.dirty.get(kind);
     if (!ids) this.dirty.set(kind, (ids = new Set()));
     ids.add(change.id);
