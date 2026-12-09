@@ -19,8 +19,14 @@ import { SERVICE_ROOM_MIGRATION_AUDIT_KIND } from './service-room-migration.js';
 import { retainedSessionImageHashes } from './runtime/session-images.js';
 import type { Store } from './store.js';
 
+import { REASONING_CHUNK_KIND, REASONING_INDEX_KIND, visitReasoningDependencyText } from './reasoning-storage.js';
+import { ACTIVITY_DETAIL_KIND, readActivityDependencyText } from './activity-storage.js';
+
 const scopedKinds = new Set([
   'messages',
+  REASONING_INDEX_KIND,
+  REASONING_CHUNK_KIND,
+  ACTIVITY_DETAIL_KIND,
   'tasks',
   'taskInputs',
   'activities',
@@ -524,7 +530,11 @@ export async function purgeRoomData(store: Store, plan: RoomDeletionPlan): Promi
       refs.images.delete(row.id);
       imageReferences.set(row.id, refs);
       if (!candidates.has(row.id)) retained.images.add(row.id);
-    } else collectReferences(row.data, retained);
+    } else if (row.kind === REASONING_INDEX_KIND) {
+      visitReasoningDependencyText(store, row.id, (text) => collectReferences(text, retained));
+    } else if (row.kind === ACTIVITY_DETAIL_KIND) {
+      collectReferences(readActivityDependencyText(store, row.id), retained);
+    } else if (row.kind !== REASONING_CHUNK_KIND) collectReferences(row.data, retained);
   }
   for (const event of store.db.prepare('SELECT data FROM events').iterate() as Iterable<{
     data: string;

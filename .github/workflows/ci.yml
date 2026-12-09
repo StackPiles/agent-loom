@@ -57,8 +57,37 @@ jobs:
       - run: npm ci
       - run: npm run check:build
       - name: Run platform tests
-        run: ${{ runner.os == 'Linux' && 'npm test' || 'node scripts/test.mjs --host-specific' }}
+        run: ${{ runner.os == 'Linux' && 'node scripts/test.mjs --shard=1/3' || 'node scripts/test.mjs --host-specific' }}
       - run: npm run smoke
+
+  # Keep every Linux test, but isolate shards so a runner interruption does not
+  # discard the entire suite. No duplicate test files across these three jobs.
+  linux-shards:
+    needs: platforms
+    if: ${{ !cancelled() }}
+    name: Node 24 / ubuntu-latest (shard ${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [2, 3]
+    steps:
+      - name: Check out ${{ github.ref }} at ${{ github.sha }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Some integration tests consume dist; each isolated checkout builds it.
+      # Type checking and application smoke stay in the primary platform job.
+      - run: npm run build
+      - name: Run platform tests
+        run: node scripts/test.mjs --shard=${{ matrix.shard }}/3
 
   chrome-smoke:
     name: Real Chrome / Ubuntu 24.04

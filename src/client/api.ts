@@ -1,5 +1,7 @@
+import { applyBrowserHistoryPatch } from './browser-history';
 import type {
   Message,
+  ReasoningPage,
   ServerEvent,
   Snapshot,
   SnapshotCollection,
@@ -38,7 +40,10 @@ export async function api<T = unknown>(
     method,
     credentials: 'same-origin',
     ...(signal ? { signal } : {}),
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(path === '/state' && method === 'GET' ? { 'X-Loom-Protocol': '5' } : {}),
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = await response.json().catch(() => null);
@@ -103,11 +108,24 @@ export const mailApi = {
   sendDraft: (id: string, options: MailSendOptions) =>
     api<MailDraft>(`/mail/drafts/${encodeURIComponent(id)}/send`, 'POST', options),
 };
+export function fetchReasoningPage(
+  messageId: string,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<ReasoningPage> {
+  return api<ReasoningPage>(
+    `/messages/${encodeURIComponent(messageId)}/reasoning?offset=${offset}`,
+    'GET',
+    undefined,
+    signal,
+  );
+}
+
 export function subscribe(
   onEvent: (event: ServerEvent) => void,
   onConnected: (connected: boolean) => void,
 ) {
-  const stream = new EventSource('/api/events?protocol=2', { withCredentials: true });
+  const stream = new EventSource('/api/events?protocol=5', { withCredentials: true });
   stream.onopen = () => onConnected(true);
   stream.onerror = () => onConnected(false);
   stream.onmessage = (event) => {
@@ -154,7 +172,7 @@ export function applyEvent(current: Snapshot | null, event: ServerEvent): Snapsh
       }
       (next as unknown as Record<string, unknown>)[key] = values;
     }
-    return next;
+    return applyBrowserHistoryPatch(current, next, patch);
   }
   if (event.type === 'message_delta' && current) {
     const { messageId, delta } = event.data as { messageId: string; delta: string };

@@ -8,7 +8,8 @@ import {
   type ReactNode,
 } from 'react';
 import { ArrowUpRight, FileText, Play } from 'lucide-react';
-import type { Task } from '../shared/types';
+import type { SavedTaskOutput, Task } from '../shared/types';
+import { api } from './api';
 import { getTaskRequestSource } from '../shared/message-context';
 import { dateLabel, useApp } from './context';
 import { Button, Modal, Status } from './components';
@@ -242,6 +243,9 @@ export function TaskDetailsDialog({
                 {task.prompt}
               </pre>
             </details>
+            {task.status === 'completed' && (task.browserOutputLength || task.output) ? (
+              <SavedOutput key={task.id} task={task} connected={connected !== false} />
+            ) : null}
             {task.error && <p className="run-error task-details-error">{task.error}</p>}
             {recoveryDetail && (
               <p className="task-recovery-note" data-task-work-hold="">
@@ -294,5 +298,47 @@ export function TaskDetailsDialog({
         )}
       </div>
     </Modal>
+  );
+}
+
+
+/** The saved result is not a second copy in the browser's global task list. */
+function SavedOutput({ task, connected }: { task: Task; connected: boolean }) {
+  const { t } = useApp();
+  const [expanded, setExpanded] = useState(false);
+  const [result, setResult] = useState<SavedTaskOutput>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const length = task.browserOutputLength;
+  const id = task.id;
+  const roomId = task.roomId;
+  const revision = task.updatedAt;
+  useEffect(() => {
+    setResult(undefined);
+    setFailed(false);
+    if (!expanded || !connected || length === undefined) return;
+    const abort = new AbortController();
+    void api<SavedTaskOutput>('/tasks/' + encodeURIComponent(id) + '/saved-output', 'GET', undefined, abort.signal)
+      .then((value) => {
+        if (abort.signal.aborted) return;
+        if (value.taskId !== id || value.roomId !== roomId || typeof value.output !== 'string' ||
+            value.output.length !== length) {
+          setFailed(true);
+          return;
+        }
+        setResult(value);
+      })
+      .catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => abort.abort();
+  }, [expanded, connected, length, id, roomId, revision, attempt]);
+  const output = length === undefined ? task.output : result?.output;
+  return (
+    <details className="task-original-instruction" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary>{t('保存済みの結果', 'Saved result')}</summary>
+      {expanded && (output !== undefined ? <pre data-saved-task-output="" tabIndex={0}>{output}</pre> :
+        !connected ? <p role="status">{t('再接続を待っています。', 'Waiting to reconnect.')}</p> :
+        failed ? <Button variant="ghost" onClick={() => setAttempt((value) => value + 1)}>{t('取得失敗・再試行', 'Could not load result. Retry')}</Button> :
+        <p role="status">{t('結果を読み込み中', 'Loading saved result…')}</p>)}
+    </details>
   );
 }

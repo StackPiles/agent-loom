@@ -7,6 +7,7 @@ import {
   Copy,
   FolderOpen,
   LoaderCircle,
+  Maximize2,
   MessageSquareText,
   MessageSquarePlus,
   ShieldCheck,
@@ -14,12 +15,16 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { Activity, Message } from '../shared/types';
+import type { Activity, Message, RunActivityPage } from '../shared/types';
+import { activityBelongsToRun, runOwnsEvent, RUN_ACTIVITY_PAGE_SIZE } from '../shared/run-activity';
+import { api } from './api';
 import { canAcceptTaskInput } from '../shared/task-inputs';
 import { isTaskOutputMessage } from '../shared/message-context.js';
 import { activeStatuses, dateLabel, useApp, type Locale } from './context';
 import { Button, Markdown, Status } from './components';
 import { ApprovalCard } from './ApprovalCard';
+import { ReasoningDialog } from './ReasoningDialog';
+import { ActivityDetail } from './ActivityDetail';
 import { getTaskStatus } from './task-status';
 import { TaskScheduling, taskQueueDetail } from './TaskScheduling';
 import { TaskRecoveryActions } from './TaskRecovery';
@@ -33,13 +38,6 @@ import {
   type TaskDiagnostic,
 } from './task-diagnostics';
 
-function runOwnsEvent(message: Message | undefined, eventTime: string, siblings: Message[]) {
-  if (!message) return siblings.length === 0;
-  if (siblings.length <= 1) return true;
-  // Legacy events have no messageId. Attribute them to one run, never every resume.
-  const owner = siblings.filter((item) => item.createdAt <= eventTime).at(-1) || siblings[0];
-  return owner.id === message.id;
-}
 
 export function RunProgress({
   taskId,
@@ -50,27 +48,19 @@ export function RunProgress({
   message?: Message;
   onTaskInput?: (taskId: string) => void;
 }) {
-  const { data, t, locale, mutate, connected } = useApp();
-  const task = data.tasks.find((item) => item.id === taskId);
+  const { data, history, t, locale, mutate, connected } = useApp();
+  const task = history ? history.tasks.byId.get(taskId) : data.tasks.find((item) => item.id === taskId);
   const inputRoom = task && data.rooms.find((item) => item.id === task.roomId);
   const inputBot = task && data.bots.find((item) => item.id === task.botId);
-  const siblings = data.messages.filter(
-    (item) => item.taskId === taskId && isTaskOutputMessage(item),
-  );
+  const siblings = data.browserHistory?.taskRuns[taskId] ?? (history ? history.messages.outputByTask.get(taskId) ?? [] : data.messages.filter((item) => item.taskId === taskId && isTaskOutputMessage(item)));
   const currentRun = !message || siblings.at(-1)?.id === message.id;
   const currentMessage = message
-    ? data.messages.find((item) => item.id === message.id) || message
+    ? (history ? history.messages.byId.get(message.id) : data.messages.find((item) => item.id === message.id)) || message
     : undefined;
-  const activities = data.activities.filter(
-    (item) =>
-      item.taskId === taskId &&
-      (item.messageId
-        ? item.messageId === message?.id
-        : runOwnsEvent(message, item.createdAt, siblings)),
+  const activities = (history ? history.activities.byTask.get(taskId) ?? [] : data.activities.filter((item) => item.taskId === taskId)).filter(
+    (item) => activityBelongsToRun(item, message?.id, siblings),
   );
-  const approvals = data.approvals.filter(
-    (item) => item.taskId === taskId && runOwnsEvent(message, item.createdAt, siblings),
-  );
+  const approvals = (history ? history.approvals.byTask.get(taskId) ?? [] : data.approvals.filter((item) => item.taskId === taskId)).filter((item) => runOwnsEvent(message?.id, item.createdAt, siblings));
   const pending = approvals.filter((item) => item.status === 'pending');
   const decided = approvals.filter((item) => item.status !== 'pending');
   const running = !!task && currentRun && activeStatuses.includes(task.status);
@@ -78,12 +68,12 @@ export function RunProgress({
     !!task && currentRun && ['stopped', 'interrupted', 'failed'].includes(task.status);
   const [expanded, setExpanded] = useState(running || pending.length > 0);
   const [busy, setBusy] = useState(false);
-  if (!task && !activities.length && !approvals.length && !currentMessage?.reasoning) return null;
+  if (!task && !activities.length && !approvals.length && !currentMessage?.reasoning && !currentMessage?.reasoningLength && !currentMessage?.reasoningTruncated) return null;
   const latest = activities.at(-1);
   const waiting = running
     ? data.queue.waitingTasks?.find((item) => item.taskId === taskId)
     : undefined;
-  const presentation = task ? getTaskStatus(task, data, locale, connected) : undefined;
+  const presentation = task ? getTaskStatus(task, data, locale, connected, history) : undefined;
   const liveReasoning = currentRun && presentation?.phase === 'thinking';
   const reasoningPhase = liveReasoning
     ? 'streaming'
@@ -215,10 +205,25 @@ export function RunProgress({
           <code>{task.workspacePath}</code>
         </div>
       )}
-      {currentMessage?.reasoning && (
-        <Reasoning message={currentMessage} locale={locale} phase={reasoningPhase} />
-      )}
-      {activities.length > 0 && (
+      {currentMessage && (currentMessage.reasoning || currentMessage.reasoningLength || currentMessage.reasoningTruncated) ? (
+        <Reasoning key={currentMessage.id} message={currentMessage} locale={locale} phase={reasoningPhase} />
+      ) : null}
+      {data.browserHistory?.scopedActivities && task && !running &&
+        (data.browserHistory.activityTasks === undefined || Object.hasOwn(data.browserHistory.activityTasks, taskId)) ? (
+        <HistoricalRunLog
+          key={taskId + ':' + (message?.id ?? '')}
+          taskId={taskId}
+          roomId={task.roomId}
+          messageId={message?.id}
+          latest={latest}
+          expanded={expanded}
+          onExpanded={setExpanded}
+          connected={connected !== false}
+          locale={locale}
+          diagnosticVersion={data.version}
+          runState={resumable || currentMessage?.status === 'error' ? 'interrupted' : 'finished'}
+        />
+      ) : activities.length > 0 && (
         <details
           className="run-steps"
           open={expanded}
@@ -287,6 +292,99 @@ export function RunProgress({
         </div>
       )}
     </section>
+  );
+}
+
+/** Historical pages live only inside their opened run card. */
+function HistoricalRunLog({
+  taskId, roomId, messageId, latest, expanded, onExpanded, connected, locale,
+  diagnosticVersion, runState,
+}: {
+  taskId: string; roomId: string; messageId?: string; latest?: Activity;
+  expanded: boolean; onExpanded: (value: boolean) => void; connected: boolean; locale: Locale;
+  diagnosticVersion: string; runState: 'interrupted' | 'finished';
+}) {
+  const t = (ja: string, en: string) => locale === 'ja' ? ja : en;
+  const [page, setPage] = useState<RunActivityPage>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const request = useRef<AbortController | undefined>(undefined);
+
+  async function read(before: string | null, controller: AbortController) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const query = new URLSearchParams();
+      if (messageId !== undefined) query.set('messageId', messageId);
+      if (before) query.set('before', before);
+      const value = await api<RunActivityPage>(
+        '/tasks/' + encodeURIComponent(taskId) + '/activity-history?' + query.toString(),
+        'GET', undefined, controller.signal,
+      );
+      if (controller.signal.aborted || request.current !== controller) return;
+      if (value.taskId !== taskId || value.roomId !== roomId || value.messageId !== messageId ||
+          !Array.isArray(value.activities) || value.activities.length > RUN_ACTIVITY_PAGE_SIZE ||
+          value.activities.some((activity) => activity.taskId !== taskId || activity.roomId !== roomId ||
+            (activity.messageId && activity.messageId !== messageId)) ||
+          (value.nextBefore !== null && (!value.activities.length || value.nextBefore !== value.activities[0]!.id || value.nextBefore === before)))
+        throw new Error('Invalid activity history page.');
+      setPage((previous) => {
+        if (!before || !previous || previous.nextBefore !== before) return value;
+        const known = new Set(previous.activities.map((item) => item.id));
+        return { ...value, activities: [...value.activities.filter((item) => !known.has(item.id)), ...previous.activities] };
+      });
+    } catch {
+      if (!controller.signal.aborted && request.current === controller) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted && request.current === controller) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    request.current?.abort();
+    request.current = undefined;
+    setPage(undefined);
+    setFailed(false);
+    setBusy(false);
+    if (!expanded || !connected) return;
+    const controller = new AbortController();
+    request.current = controller;
+    void read(null, controller);
+    return () => {
+      controller.abort();
+      if (request.current === controller) request.current = undefined;
+    };
+  }, [taskId, roomId, messageId, expanded, connected, retry]);
+
+  return (
+    <details className="run-steps" open={expanded}
+      onToggle={(event) => onExpanded(event.currentTarget.open)} data-historical-activity-log="">
+      <summary>
+        <ChevronDown size={14} />
+        <strong>{t('作業ログ', 'Work log')}{page && !page.nextBefore ? ' ' + page.activities.length : ''}</strong>
+        {!expanded && latest && <span className="run-latest-step">{activityTitle(latest, locale)}</span>}
+      </summary>
+      {expanded && <>
+        {!connected ? <p role="status">{t('再接続を待っています。', 'Waiting to reconnect.')}</p> :
+          failed ? <Button type="button" variant="ghost" onClick={() => setRetry((value) => value + 1)}>{t('読み込み失敗・再試行', 'Could not load log. Retry')}</Button> :
+          busy ? <p role="status">{t('作業ログを読み込み中', 'Loading work log…')}</p> : null}
+        {page && <>
+          {page.nextBefore && <Button type="button" variant="ghost" data-older-activity-page=""
+            disabled={busy || !connected || failed}
+            onClick={() => { if (request.current && page.nextBefore) void read(page.nextBefore, request.current); }}>
+            {t('以前の作業ログ', 'Load earlier steps')}
+          </Button>}
+          {!page.activities.length && !busy && <p>{t('保存済みの作業ログはありません。', 'No saved work log.')}</p>}
+          <ol>
+            {page.activities.map((item) => <li key={item.id}>
+              <ActivityStep activity={item} locale={locale} diagnosticVersion={diagnosticVersion}
+                owningMessageId={messageId} runState={runState} />
+            </li>)}
+          </ol>
+        </>}
+      </>}
+    </details>
   );
 }
 
@@ -390,13 +488,18 @@ const Reasoning = memo(
     phase: 'streaming' | 'complete' | 'interrupted' | 'unconfirmed';
   }) {
     const [expanded, setExpanded] = useState(phase === 'streaming');
+    const [readerOpen, setReaderOpen] = useState(false);
     const scroll = useRef<HTMLDivElement>(null);
     const follow = useRef(true);
     const t = (ja: string, en: string) => (locale === 'ja' ? ja : en);
     useLayoutEffect(() => {
       if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     }, [message.reasoning, expanded]);
+    if (message.reasoningExpiredAt) return (
+      <p className="reasoning-limit">{t('推論ログは保存期限により整理済みです。回答と実行履歴は保持されています。', 'Reasoning was removed by the retention policy. Answers and execution history are retained.')}</p>
+    );
     return (
+      <div className="reasoning-panel-wrap">
       <details
         className="reasoning-panel"
         open={expanded}
@@ -427,18 +530,35 @@ const Reasoning = memo(
         >
           <Markdown>{message.reasoning || ''}</Markdown>
         </div>
+        {(message.reasoningLength ?? 0) > (message.reasoning?.length ?? 0) && (
+          <p className="reasoning-limit">{t('直近の推論を表示しています。全文表示から保存済みの推論を確認できます。', 'Showing a recent preview. Open full text to read all retained reasoning.')}</p>
+        )}
         {message.reasoningTruncated && (
           <p className="reasoning-limit">
-            {t('推論の表示上限に達しました。', 'The reasoning display limit was reached.')}
+            {t('一部の推論は保存されていません。', 'Some reasoning was not saved.')}
           </p>
         )}
       </details>
+      <Button
+        type="button"
+        variant="ghost"
+        className="reasoning-open-button"
+        icon={Maximize2}
+        onClick={() => setReaderOpen(true)}
+      >
+        {t('全文表示', 'View full text')}
+      </Button>
+      {readerOpen && <ReasoningDialog message={message} phase={phase} onClose={() => setReaderOpen(false)} />}
+      </div>
     );
   },
   (previous, next) =>
     previous.locale === next.locale &&
     previous.phase === next.phase &&
+    previous.message.id === next.message.id &&
     previous.message.reasoning === next.message.reasoning &&
+    previous.message.reasoningLength === next.message.reasoningLength &&
+    previous.message.reasoningExpiredAt === next.message.reasoningExpiredAt &&
     previous.message.reasoningStatus === next.message.reasoningStatus &&
     previous.message.reasoningTruncated === next.message.reasoningTruncated,
 );
@@ -549,7 +669,7 @@ const ActivityStep = memo(
               record={activityDiagnostic(diagnosticVersion, activity, owningMessageId)}
             />
           ) : (
-            <pre className="run-step-detail">{activity.detail}</pre>
+            <ActivityDetail activity={activity} expanded={expanded} className="run-step-detail" />
           ))}
       </details>
     );
@@ -560,6 +680,8 @@ const ActivityStep = memo(
     previous.owningMessageId === next.owningMessageId &&
     previous.runState === next.runState &&
     previous.activity.title === next.activity.title &&
+    previous.activity.id === next.activity.id &&
+    previous.activity.detailLength === next.activity.detailLength &&
     previous.activity.detail === next.activity.detail &&
     previous.activity.kind === next.activity.kind &&
     previous.activity.status === next.activity.status &&

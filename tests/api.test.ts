@@ -1,4 +1,5 @@
 import test, { type TestContext } from 'node:test';
+import { fullBehaviorTest } from './fixtures/test-coverage.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -166,7 +167,7 @@ test('handles resolve to short mentions and stop/resume keep the task identity',
   );
 });
 
-test('@all addresses enabled current-room members once and keeps explicit target validation', async (t) => {
+fullBehaviorTest('@all addresses enabled current-room members once and keeps explicit target validation', async (t) => {
   const { call, store, controller } = await fixture(t);
   const template = store.get<Bot>('bots', 'bot_aster')!;
   store.put('bots', { ...template, id: 'bot_disabled', handle: 'disabled', enabled: false });
@@ -202,7 +203,7 @@ test('@all addresses enabled current-room members once and keeps explicit target
   }
 });
 
-test('@all uses exact parsed handles and preserves normal fallback and explicit recipient precedence', async (t) => {
+fullBehaviorTest('@all uses exact parsed handles and preserves normal fallback and explicit recipient precedence', async (t) => {
   const { call, store } = await fixture(t);
   store.put('bots', {
     ...store.get<Bot>('bots', 'bot_aster')!,
@@ -243,7 +244,7 @@ test('@all uses exact parsed handles and preserves normal fallback and explicit 
   }
 });
 
-test('all is reserved for new handles while legacy bots retain editing and explicit-ID routing', async (t) => {
+fullBehaviorTest('all is reserved for new handles while legacy bots retain editing and explicit-ID routing', async (t) => {
   const { call, store } = await fixture(t);
   const template = store.get<Bot>('bots', 'bot_aster')!;
   const created = await call('POST', '/api/bots', { ...template, handle: ' ALL ' });
@@ -329,7 +330,7 @@ test('approval shows exact input, resolves once, and cancellation invalidates a 
   assert.equal(controller.getSnapshot().approvals.at(-1)!.status, 'cancelled');
 });
 
-test('root task handoff budget prevents bot ping-pong even with forged depth', async (t) => {
+fullBehaviorTest('root task handoff budget prevents bot ping-pong even with forged depth', async (t) => {
   const { call, controller } = await fixture(t);
   await call('POST', '/api/demo', { enabled: true });
   await call('PUT', '/api/settings', { maxHandoffs: 1 });
@@ -360,7 +361,7 @@ test('root task handoff budget prevents bot ping-pong even with forged depth', a
   );
 });
 
-test('unlimited handoffs pass the former count and depth limits and remain distinct from disabled', async (t) => {
+fullBehaviorTest('unlimited handoffs pass the former count and depth limits and remain distinct from disabled', async (t) => {
   const { call, controller } = await fixture(t);
   await call('POST', '/api/demo', { enabled: true });
   let parent = controller.enqueueTask({
@@ -403,7 +404,7 @@ test('unlimited handoffs pass the former count and depth limits and remain disti
   );
 });
 
-test('handoff settings preserve explicit caps and reject invalid numeric limits', async (t) => {
+fullBehaviorTest('handoff settings preserve explicit caps and reject invalid numeric limits', async (t) => {
   const { call, store } = await fixture(t);
   for (const limit of [0, 6, 100, 10_000, null]) {
     assert.equal((await call('PUT', '/api/settings', { maxHandoffs: limit })).statusCode, 200);
@@ -418,7 +419,7 @@ test('handoff settings preserve explicit caps and reject invalid numeric limits'
   }
 });
 
-test('owner-created skills require activation and revisions can be restored without losing history', async (t) => {
+fullBehaviorTest('owner-created skills require activation and revisions can be restored without losing history', async (t) => {
   const { call } = await fixture(t);
   const created = await call('POST', '/api/skills', {
     roomId: 'room_lounge',
@@ -709,7 +710,7 @@ test(
   },
 );
 
-test('multi-recipient admission is atomic at capacity and resume observes the same limit', async (t) => {
+fullBehaviorTest('multi-recipient admission is atomic at capacity and resume observes the same limit', async (t) => {
   const { call, controller } = await fixture(t);
   await call('POST', '/api/demo', { enabled: true });
   const tasks: Task[] = [];

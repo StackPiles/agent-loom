@@ -211,10 +211,77 @@ export interface Message {
   /** The original notice quoted by an explicit owner reply. */
   notificationReply?: NotificationReplyContext;
   reasoning?: string;
+  /** Canonical marker: full display text lives in private ordered storage. */
+  reasoningStorage?: 'chunks';
+  /** Public projection only: length of the retained full text, not the preview. */
+  reasoningLength?: number;
+  /** Canonical SQLite ordering, exposed only by the paged browser projection. */
+  historyPosition?: { createdAt: string; rowid: number };
+  /** Display-only reasoning was intentionally removed by the retention policy. */
+  reasoningExpiredAt?: string;
   reasoningStatus?: 'streaming' | 'complete' | 'interrupted';
   reasoningTruncated?: boolean;
   attachments?: GeneratedImage[];
 }
+export interface HistoryRunRef {
+  id: string;
+  createdAt?: string;
+}
+
+export interface RoomHistoryWindow {
+  ids: string[];
+  total: number;
+}
+
+export interface BrowserHistory {
+  /** Protocol 5: active-task logs and the latest room activity only. Older logs use the run history API. */
+  scopedActivities?: true;
+  /** Exact task-level presence of saved activity records; absent on older projections. */
+  activityTasks?: Record<string, true>;
+  rooms: Record<string, RoomHistoryWindow>;
+  /** Compact output identities preserve run attribution even outside the loaded pages. */
+  taskRuns: Record<string, HistoryRunRef[]>;
+  /** Client-only cache of explicitly requested older messages. */
+  loaded?: Record<string, string[]>;
+}
+
+export interface BrowserHistoryPatch {
+  activityTasks?: Record<string, true | null>;
+  replaceActivityTasks?: boolean;
+  rooms: Record<string, RoomHistoryWindow | null>;
+  taskRuns: Record<string, HistoryRunRef[] | null>;
+  replace?: boolean;
+}
+
+export interface RoomHistoryPage {
+  /** Oldest to newest, in canonical storage order. */
+  messages: Message[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+export interface SavedTaskOutput {
+  taskId: string;
+  roomId: string;
+  output: string;
+}
+
+export interface RunActivityPage {
+  taskId: string;
+  roomId: string;
+  messageId?: string;
+  activities: Activity[];
+  nextBefore: string | null;
+}
+
+export interface ReasoningPage {
+  offset: number;
+  nextOffset: number;
+  totalLength: number;
+  text: string;
+  truncated: boolean;
+  hasMore: boolean;
+}
+
 export interface Task {
   id: string;
   roomId: string;
@@ -234,6 +301,8 @@ export interface Task {
   workRunId?: string;
   wakeupId?: string;
   output: string;
+  /** Browser-only projection: the complete saved output is fetched on demand. */
+  browserOutputLength?: number;
   error?: string;
   /** Structured, server-recorded stop cause. Absent on legacy stop messages. */
   stopContext?: TaskStopContext;
@@ -253,6 +322,8 @@ export interface Task {
   archiveReason?: 'work_completed' | 'work_cancelled';
   /** An explicit restore keeps this task visible across automatic cleanup and restarts. */
   keepVisible?: boolean;
+  /** Owner protection for display reasoning; independent of task history visibility. */
+  keepReasoning?: boolean;
   inputTokens: number;
   outputTokens: number;
   /** Instructions actually read by this task, retained across pause and recovery. */
@@ -272,6 +343,10 @@ export interface Activity {
   approvalRule?: string;
   title: string;
   detail: string;
+  /** Present only when the browser received a bounded tool-detail preview. */
+  detailLength?: number;
+  /** Public history projection only: stable SQLite ordering, independent of the record clock. */
+  historyStoredAt?: string;
   status: 'running' | 'success' | 'error' | 'pending';
   createdAt: string;
 }
@@ -432,6 +507,7 @@ export interface NotificationReplyResult {
   duplicate: boolean;
 }
 export interface Snapshot {
+  browserHistory?: BrowserHistory;
   version: string;
   settings: Settings;
   bots: Bot[];
@@ -477,6 +553,7 @@ export type SnapshotCollection = {
 
 /** Protocol 2 patches replace individual public records; missing collections are unchanged. */
 export interface SnapshotPatch {
+  browserHistory?: BrowserHistoryPatch;
   settings?: Settings;
   queue: QueueState;
   collections: {

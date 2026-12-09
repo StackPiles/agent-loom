@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.24.0 — 2026-12-09
+
+- Open retained model reasoning in an independently scrolling full-text dialog, with streaming follow, copy and explicit truncation/expiry indicators. Store new display reasoning in verified bounded chunks, and migrate existing inline reasoning losslessly in small batches.
+- Bound browser history to recent room messages and activity, retrieve older messages and historical run logs on demand, and avoid repeating completed task outputs in the global snapshot. Keep active and resumable task state, pending approvals, historical run attribution, and exact saved output access. Older browser protocols retain their existing compatibility projections.
+- Separate successful tool details from their preview, with exact readback and lossless compression. Keep Pi model context, instructions, tool results, memory, skills, and durable operation receipts. Direct scoped runtime reads preserve the previous context selection and formatting.
+- Add configurable display-log retention: lossless compression after 30 days by default; irreversible reasoning expiry is disabled by default, with a 90-day eligibility threshold when enabled. Protect unresolved work, pinned rooms, restored/protected tasks and recently viewed logs. Never expire successful tool evidence or Pi transcripts. SQLite can reuse freed pages; physical compaction is not automatic.
+- Reduce desktop CI duplication, retain the full behavioral suite on Linux, and add opt-in synthetic history benchmarks. See [history retention and validation](docs/HISTORY_RETENTION.md) for the measured trade-offs and scope.
+
 ## 0.23.4 — 2026-12-07
 
 - Deliver inbox replies, including images and the quoted notice, to the original task while it is still active. Bots keep working after notifying the owner. Replies to settled tasks retain the existing follow-up behavior.

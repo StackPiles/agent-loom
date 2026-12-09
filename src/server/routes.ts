@@ -1,4 +1,10 @@
+import { readRoomHistoryPage, readHistoryMessage, ROOM_HISTORY_PAGE_SIZE } from './room-history.js';
 import { assertRoomWritable } from './room-state.js';
+import { readRunActivityPage } from './activity-history.js';
+import { readSavedTaskOutput } from './task-output-history.js';
+import { RUN_ACTIVITY_PAGE_SIZE } from '../shared/run-activity.js';
+import { readMessageReasoningPage, REASONING_PAGE_MAX_UNITS } from './reasoning-storage.js';
+import type { TaskStorageService } from './task-storage.js';
 import type { RoomDeletionService } from './room-deletion.js';
 import type { FastifyInstance } from 'fastify';
 import { mkdirSync } from 'node:fs';
@@ -53,6 +59,7 @@ export interface RouteContext {
   controller: Controller;
   scheduler: ReturnType<typeof createScheduler>;
   roomDeletions: RoomDeletionService;
+  taskStorage: TaskStorageService;
 }
 export const short = z.string().trim().min(1).max(160);
 export const text = z.string().trim().min(1).max(32_000);
@@ -106,6 +113,66 @@ function prepareRoomWorkspace(value: string): string {
 
 export function registerRoutes(app: FastifyInstance, context: RouteContext) {
   const { store, controller } = context;
+  app.get('/api/rooms/:id/history', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const { before, limit } = z.object({
+      before: short.optional(),
+      limit: z.coerce.number().int().min(1).max(ROOM_HISTORY_PAGE_SIZE).default(ROOM_HISTORY_PAGE_SIZE),
+    }).strict().parse(req.query);
+    reply.header('Cache-Control', 'no-store');
+    return readRoomHistoryPage(store, id, before, limit);
+  });
+  app.get('/api/rooms/:id/history/:messageId', async (req, reply) => {
+    const { id, messageId } = z.object({ id: short, messageId: short }).parse(req.params);
+    const message = readHistoryMessage(store, messageId, id);
+    if (!message) problem('Message not found in this room.', 404);
+    reply.header('Cache-Control', 'no-store');
+    return message;
+  });
+  app.get('/api/tasks/:id/saved-output', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    reply.header('Cache-Control', 'no-store');
+    return readSavedTaskOutput(store, id);
+  });
+  app.get('/api/tasks/:id/activity-history', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const { messageId, before, limit } = z.object({
+      messageId: short.optional(),
+      before: short.optional(),
+      limit: z.coerce.number().int().min(1).max(RUN_ACTIVITY_PAGE_SIZE).default(RUN_ACTIVITY_PAGE_SIZE),
+    }).strict().parse(req.query);
+    reply.header('Cache-Control', 'no-store');
+    return readRunActivityPage(store, id, messageId, before, limit);
+  });
+  app.get('/api/activities/:id/detail', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const activity = required<import('../shared/types.js').Activity>(store, 'activities', id);
+    const room = store.get<Room>('rooms', activity.roomId);
+    if (!room || room.deletion) problem('Activity room is unavailable.', 404);
+    reply.header('Cache-Control', 'no-store');
+    return { id: activity.id, detail: activity.detail };
+  });
+  app.get('/api/messages/:id/reasoning', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const { offset, limit } = z
+      .object({
+        offset: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+        limit: z.coerce.number().int().min(1).max(REASONING_PAGE_MAX_UNITS).default(REASONING_PAGE_MAX_UNITS),
+      })
+      .strict()
+      .parse(req.query);
+    reply.header('Cache-Control', 'no-store');
+    let page;
+    try {
+      page = readMessageReasoningPage(store, id, offset, limit);
+    } catch (error) {
+      if (error instanceof RangeError) problem(error.message, 400);
+      throw error;
+    }
+    if (!page) problem('No reasoning is available for this message.', 404);
+    context.taskStorage.touch(id);
+    return page;
+  });
   const activeTasks = () => store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status));
   app.get<{ Params: { id: string }; Querystring: { download?: string } }>(
     '/api/images/:id',

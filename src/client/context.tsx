@@ -4,7 +4,11 @@ import { activeTaskStatuses, getTaskPresentation } from './task-status';
 
 export type Locale = 'ja' | 'en';
 export type View = 'chat' | 'team' | 'accounts' | 'automations' | 'learning' | 'inbox' | 'settings';
+import type { HistoryIndex } from './history-index';
+
 export interface AppContextValue {
+  history?: HistoryIndex;
+  loadOlderMessages?: (roomId: string, before: string) => Promise<void>;
   data: Snapshot;
   connected?: boolean;
   locale: Locale;

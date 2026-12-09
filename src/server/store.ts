@@ -1,4 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
+import { HISTORY_INDEX_SQL } from './history-index-schema.js';
+import { ACTIVITY_DETAIL_KIND, hydrateActivity, prepareActivityStorage, type StoredActivity } from './activity-storage.js';
+import type { Activity } from '../shared/types.js';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID, randomBytes, createCipheriv, createDecipheriv, createHmac } from 'node:crypto';
@@ -58,6 +61,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,data TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dedup(key TEXT PRIMARY KEY,created_at TEXT NOT NULL);
       PRAGMA user_version=1;`);
+      for (const sql of Object.values(HISTORY_INDEX_SQL))
+        this.db.exec(sql.replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '));
       for (const room of this.list<{ id: string }>('deletedRooms')) this.fencedRooms.add(room.id);
       try {
         chmodSync(join(this.dataDir, 'loom.sqlite'), 0o600);
@@ -79,12 +84,22 @@ export class Store {
       throw error;
     }
   }
-  get<T>(kind: string, key: string): T | undefined {
+  getRaw<T>(kind: string, key: string): T | undefined {
     const row = this.db.prepare('SELECT data FROM objects WHERE kind=? AND id=?').get(kind, key) as
       { data: string } | undefined;
     return row ? (JSON.parse(row.data) as T) : undefined;
   }
+  get<T>(kind: string, key: string): T | undefined {
+    const value = this.getRaw<T>(kind, key);
+    return kind === 'activities' && value ? hydrateActivity(this, value as unknown as StoredActivity) as T : value;
+  }
+  listRaw<T>(kind: string): T[] {
+    return this.readList<T>(kind, false);
+  }
   list<T>(kind: string): T[] {
+    return this.readList<T>(kind, true);
+  }
+  private readList<T>(kind: string, hydrate: boolean): T[] {
     const rows = this.db
       .prepare(
         // Same-millisecond instructions must precede the reply they caused.
@@ -96,7 +111,10 @@ export class Store {
       .iterate(kind) as IterableIterator<{ data: string }>;
     // Do not retain an additional full array of raw JSON strings during the
     // initial snapshot or internal reads. The public return value stays whole.
-    return Array.from(rows, (row) => JSON.parse(row.data) as T);
+    return Array.from(rows, (row) => {
+      const value = JSON.parse(row.data) as T;
+      return hydrate && kind === 'activities' ? hydrateActivity(this, value as unknown as StoredActivity) as T : value;
+    });
   }
   /** A changed public record's location, without parsing unrelated history. */
   position(
@@ -125,6 +143,30 @@ export class Store {
     for (const listener of this.changeListeners) listener({ kind, id });
   }
   put<T extends { id: string }>(kind: string, value: T): T {
+    if (kind !== 'activities') return this.writeRow(kind, value);
+    const activity = value as unknown as StoredActivity;
+    // Public callers always pass canonical complete details, never a raw marker.
+    if (activity.detailStorage !== undefined || activity.detailLength !== undefined)
+      throw new Error('An activity preview cannot replace its canonical record.');
+    const prepared = prepareActivityStorage(activity as Activity);
+    const old = this.getRaw<StoredActivity>('activities', activity.id);
+    if (!prepared.detail && old?.detailStorage !== 'separate') return this.writeRow(kind, value);
+    this.db.exec('SAVEPOINT activity_detail_write');
+    try {
+      if (prepared.detail) this.writeRow(ACTIVITY_DETAIL_KIND, prepared.detail);
+      this.writeRow('activities', prepared.activity);
+      if (!prepared.detail) this.remove(ACTIVITY_DETAIL_KIND, activity.id);
+      if (prepared.detail && hydrateActivity(this, prepared.activity).detail !== activity.detail)
+        throw new Error('Activity detail verification failed.');
+      this.db.exec('RELEASE SAVEPOINT activity_detail_write');
+      return value;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO SAVEPOINT activity_detail_write');
+      this.db.exec('RELEASE SAVEPOINT activity_detail_write');
+      throw error;
+    }
+  }
+  private writeRow<T extends { id: string }>(kind: string, value: T): T {
     this.assertDeletionWriteAllowed(kind, value);
     const stamp = now();
     this.db
@@ -164,6 +206,20 @@ export class Store {
     return this.put(kind, { ...old, ...patch, id: key });
   }
   remove(kind: string, key: string): boolean {
+    if (kind !== 'activities') return this.removeRow(kind, key);
+    this.db.exec('SAVEPOINT activity_detail_remove');
+    try {
+      this.removeRow(ACTIVITY_DETAIL_KIND, key);
+      const removed = this.removeRow(kind, key);
+      this.db.exec('RELEASE SAVEPOINT activity_detail_remove');
+      return removed;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO SAVEPOINT activity_detail_remove');
+      this.db.exec('RELEASE SAVEPOINT activity_detail_remove');
+      throw error;
+    }
+  }
+  private removeRow(kind: string, key: string): boolean {
     const removed =
       this.db.prepare('DELETE FROM objects WHERE kind=? AND id=?').run(kind, key).changes > 0;
     if (removed) this.changed(kind, key);

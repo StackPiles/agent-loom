@@ -16,6 +16,7 @@ import type {
   Skill,
   Settings,
   Snapshot,
+  SnapshotPatch,
   Task,
   TaskInputResult,
   WorkItem,
@@ -58,6 +59,17 @@ import { reconcileAutomaticTaskHistory } from './task-history.js';
 import { recoverLegacyUpdateWork } from './update-work-recovery.js';
 import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
+import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
+import { projectActivityPreview, type StoredActivity } from './activity-storage.js';
+import { readBrowserActivityWindow, projectScopedActivityPatch, readActivityTaskPresence } from './activity-history.js';
+import { projectBrowserTask, readBrowserTasks } from './task-output-history.js';
+import {
+  appendStoredReasoning,
+  getStoredReasoningIndex,
+  projectMessageReasoning,
+  LEGACY_REASONING_LIMIT,
+  REASONING_MAX_UNITS,
+} from './reasoning-storage.js';
 import {
   normalizeMemory,
   normalizeSkill,
@@ -77,7 +89,7 @@ export const ACTIVE = new Set<Task['status']>([
   'awaiting_approval',
 ]);
 export { VERSION };
-export const REASONING_CHAR_LIMIT = 64_000;
+export const REASONING_CHAR_LIMIT = LEGACY_REASONING_LIMIT;
 export function problem(message: string, statusCode = 400): never {
   throw Object.assign(new Error(message), { statusCode });
 }
@@ -88,6 +100,7 @@ export function required<T>(store: Store, kind: string, key: string): T {
 /** Persistence and UI events are independent of the model adapter. */
 export class Controller implements RuntimeHost {
   readonly events = new EventEmitter();
+  readonly reasoningStorageLimit = REASONING_MAX_UNITS;
   readonly dataDir: string;
   runtime?: Runtime;
   browser?: RuntimeHost['browser'];
@@ -219,24 +232,81 @@ export class Controller implements RuntimeHost {
     const account = this.store.get<ServiceAccount>('serviceAccounts', id);
     return account ? publicServiceAccount(this.store, account) : undefined;
   }
-  getSnapshot(): Snapshot {
+  /** Only the runtime admission state, not completed history or display records. */
+  getRuntimeStartupState(): Pick<Snapshot, 'settings' | 'rooms' | 'tasks'> {
+    const tasks = this.store.db.prepare(
+      "SELECT data FROM objects WHERE kind='tasks' AND json_extract(data,'$.status')='queued' ORDER BY created_at,id",
+    ).all() as { data: string }[];
+    return { settings: this.store.settings(), rooms: this.store.list<Room>('rooms'),
+      tasks: tasks.map((row) => JSON.parse(row.data) as Task) };
+  }
+  listPendingApprovalTaskIds(): string[] {
+    const rows = this.store.db.prepare(
+      "SELECT DISTINCT json_extract(data,'$.taskId') AS taskId FROM objects WHERE kind='approvals' AND json_extract(data,'$.status')='pending' AND json_type(data,'$.taskId')='text'",
+    ).all() as { taskId: string }[];
+    return rows.map((row) => row.taskId);
+  }
+  readConversationContext(task: Task, limit: number, excludeTaskId?: string): Pick<Snapshot, 'bots' | 'tasks' | 'messages'> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new RangeError('Invalid conversation context limit.');
+    const rows = (excludeTaskId === undefined
+      ? this.store.db.prepare(
+          "SELECT data FROM objects WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.status')='complete' ORDER BY created_at DESC,rowid DESC LIMIT ?",
+        ).all(task.roomId, limit)
+      : this.store.db.prepare(
+          "SELECT data FROM objects WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.status')='complete' AND json_extract(data,'$.taskId') IS NOT ? ORDER BY created_at DESC,rowid DESC LIMIT ?",
+        ).all(task.roomId, excludeTaskId, limit)) as { data: string }[];
+    // Exactly the previous chronological, completed-message selection. Model
+    // prompt rendering uses bodies, provenance and attachment references, not
+    // provider reasoning or successful tool logs.
+    const messages = rows.reverse().map((row) => {
+      const message = JSON.parse(row.data) as Message;
+      const { reasoning: _reasoning, reasoningStorage: _storage, ...canonical } = message;
+      return message.attachments?.length
+        ? { ...canonical, attachments: message.attachments.map((image) => imageWithStorage(this.store, image)) }
+        : canonical;
+    });
+    const ids = new Set<string>([task.id]);
+    if (task.parentTaskId) ids.add(task.parentTaskId);
+    for (const message of messages) if (message.taskId) ids.add(message.taskId);
+    const tasks = new Map<string, Task>();
+    for (const id of ids) {
+      const saved = this.getTask(id);
+      if (saved) tasks.set(id, saved);
+    }
+    // getTaskRequestSource examines exactly one persisted parent, with its
+    // existing room/bot/root/depth checks. Preserve invalid/missing provenance.
+    for (const saved of [...tasks.values()]) {
+      if (saved.parentTaskId && !tasks.has(saved.parentTaskId)) {
+        const parent = this.getTask(saved.parentTaskId);
+        if (parent) tasks.set(parent.id, parent);
+      }
+    }
+    return { bots: this.store.list<Bot>('bots'), tasks: [...tasks.values()], messages };
+  }
+  getSnapshot(previewOnly = false, paged = false, scopedActivities = paged): Snapshot {
     const s = this.store;
+    const rooms = s.list<Room>('rooms');
+    const tasks = paged && scopedActivities ? readBrowserTasks(s) : s.list<Task>('tasks');
+    const history = paged ? readBrowserMessageHistory(s, rooms, tasks) : undefined;
     return {
       version: VERSION,
       settings: s.settings(),
       bots: s.list('bots'),
-      rooms: s.list('rooms'),
-      messages: s.list<Message>('messages').map((message) =>
-        message.attachments?.length
+      rooms,
+      ...(history ? { browserHistory: { ...history.browserHistory, ...(scopedActivities ? { scopedActivities: true as const, activityTasks: readActivityTaskPresence(s) } : {}) } } : {}),
+      messages: history ? history.messages : s.list<Message>('messages').map((message) => {
+        const projected = projectMessageReasoning(s, message, previewOnly);
+        return projected.attachments?.length
           ? {
-              ...message,
-              attachments: message.attachments.map((image) => imageWithStorage(s, image)),
+              ...projected,
+              attachments: projected.attachments.map((image) => imageWithStorage(s, image)),
             }
-          : message,
-      ),
-      tasks: s.list('tasks'),
+          : projected;
+      }),
+      tasks,
       taskInputs: listTaskInputs(s),
-      activities: s.list('activities'),
+      activities: paged ? (scopedActivities ? readBrowserActivityWindow(s, rooms, tasks) : s.listRaw<StoredActivity>('activities').map(projectActivityPreview)) : s.list('activities'),
       approvals: s.list('approvals'),
       skills: s.list<Skill>('skills').map(normalizeSkill),
       memories: s.list<Memory>('memories').map(normalizeMemory),
@@ -248,6 +318,51 @@ export class Controller implements RuntimeHost {
       serviceAccounts: listServiceAccounts(s),
       notifications: s.list('notifications'),
       queue: this.runtime?.queueState() ?? { active: 0, waiting: 0 },
+    };
+  }
+  getBrowserSnapshot(scopedActivities = true): Snapshot {
+    return this.getSnapshot(true, true, scopedActivities);
+  }
+  projectBrowserStatePatch(patch: SnapshotPatch, scopedActivities = true): SnapshotPatch {
+    const projected = projectBrowserHistoryPatch(this.store, patch);
+    if (scopedActivities) {
+      const scoped = projectScopedActivityPatch(this.store, projected);
+      const tasks = scoped.collections.tasks;
+      if (!tasks) return scoped;
+      return { ...scoped, collections: {
+        ...scoped.collections, tasks: { ...tasks, upsert: tasks.upsert.map(projectBrowserTask) },
+      } };
+    }
+    const activities = projected.collections.activities;
+    if (!activities) return projected;
+    return {
+      ...projected,
+      collections: {
+        ...projected.collections,
+        activities: {
+          ...activities,
+          upsert: activities.upsert.map((activity) =>
+            projectActivityPreview(this.store.getRaw<StoredActivity>('activities', activity.id) ?? activity),
+          ),
+        },
+      },
+    };
+  }
+  /** Transform the committed message records for the receiving browser protocol. */
+  projectStatePatch(patch: SnapshotPatch, previewOnly: boolean): SnapshotPatch {
+    const messages = patch.collections.messages;
+    if (!messages) return patch;
+    return {
+      ...patch,
+      collections: {
+        ...patch.collections,
+        messages: {
+          ...messages,
+          upsert: messages.upsert.map((message) =>
+            projectMessageReasoning(this.store, message, previewOnly),
+          ),
+        },
+      },
     };
   }
   getSecrets() {
@@ -436,18 +551,29 @@ export class Controller implements RuntimeHost {
   appendReasoning(messageId: string, delta: string) {
     if (!delta) return;
     const message = required<Message>(this.store, 'messages', messageId);
-    const current = message.reasoning ?? '';
-    let accepted = delta.slice(0, Math.max(0, REASONING_CHAR_LIMIT - current.length));
-    if (accepted.length < delta.length && /[\uD800-\uDBFF]$/.test(accepted))
-      accepted = accepted.slice(0, -1);
-    const truncated = Boolean(message.reasoningTruncated || accepted.length < delta.length);
-    if (!accepted && message.reasoningTruncated) return;
-    this.store.patch<Message>('messages', messageId, {
-      reasoning: current + accepted,
-      reasoningStatus: 'streaming',
-      reasoningTruncated: truncated,
-    });
-    this.events.emit('message_reasoning_delta', { messageId, delta: accepted, truncated });
+    const previous = getStoredReasoningIndex(this.store, messageId);
+    const previousLength = previous?.length ?? message.reasoning?.length ?? 0;
+    const previousTruncated = previous?.truncated ?? Boolean(message.reasoningTruncated);
+    const index = appendStoredReasoning(this.store, messageId, delta);
+    if (!index || (previous && previous.length === index.length && previous.truncated === index.truncated))
+      return;
+    if (message.reasoningStatus !== 'streaming') {
+      this.store.patch<Message>('messages', messageId, { reasoningStatus: 'streaming' });
+    }
+    // The old wire protocol still receives its original bounded prefix. The
+    // modern client receives the absolute preview via the coalesced state patch.
+    if (this.events.listenerCount('message_reasoning_delta')) {
+      const legacyWasTruncated = previousTruncated || previousLength > LEGACY_REASONING_LIMIT;
+      let accepted = delta.slice(
+        0,
+        Math.max(0, Math.min(index.length, LEGACY_REASONING_LIMIT) - previousLength),
+      );
+      if (index.length > LEGACY_REASONING_LIMIT && /[\uD800-\uDBFF]$/.test(accepted))
+        accepted = accepted.slice(0, -1);
+      const truncated = index.truncated || index.length > LEGACY_REASONING_LIMIT;
+      if (!legacyWasTruncated && (accepted || truncated))
+        this.events.emit('message_reasoning_delta', { messageId, delta: accepted, truncated });
+    }
     this.changed();
   }
   updateMessage(messageId: string, patch: Partial<Message>) {
@@ -468,10 +594,9 @@ export class Controller implements RuntimeHost {
     required<Task>(this.store, 'tasks', input.taskId);
     const messageId =
       input.messageId ??
-      this.store
-        .list<Message>('messages')
-        .findLast((message) => message.taskId === input.taskId && message.status === 'streaming')
-        ?.id;
+      (this.store.db.prepare(
+        "SELECT id FROM objects WHERE kind='messages' AND json_extract(data,'$.taskId')=? AND json_extract(data,'$.status')='streaming' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+      ).get(input.taskId) as { id: string } | undefined)?.id;
     const activity = this.store.put<Activity>('activities', {
       ...input,
       messageId,

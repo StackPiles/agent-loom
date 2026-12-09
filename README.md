@@ -6,7 +6,7 @@
 
 Agent Loom brings persistent group conversations, a visible work queue, specific approval requests, proactive triggers, and reviewable learning into one self-hosted application. Connect your own OpenAI-compatible inference server and choose how many model requests it can receive at once.
 
-The browser UI and application server run on your machine. Your inference server runs wherever you choose. No model weights or hosted model subscription are included. This is an independent, early **0.23.3** release built with TypeScript, React, Node.js, SQLite, and the Pi agent SDK.
+The browser UI and application server run on your machine. Your inference server runs wherever you choose. No model weights or hosted model subscription are included. This is an independent, early **0.24.0** release built with TypeScript, React, Node.js, SQLite, and the Pi agent SDK.
 
 ## What you can do
 
@@ -72,6 +72,10 @@ Use the model identifier reported by your server. The model and serving configur
 Start with a short conversation. Then try asking Aster to ask Nova for a second opinion. Use the activity view to inspect the handoff and queue before enabling automatic work.
 
 ## Follow work and approvals
+
+Version 0.24.0 reduces browser history overhead without shortening the context sent to bots. Use **View full text** to open retained reasoning in a separate scrolling dialog. Older messages and historical tool steps are fetched as needed, and task details can read the exact saved result. The newest room activity and active-task state remain live.
+
+Settings include display-log storage rules. By default, eligible old reasoning and successful tool details can be compressed losslessly after 30 days. Automatic deletion of display reasoning is **off**; the optional eligibility age is 90 days. Pinned rooms, protected/restored tasks, unresolved work and recently viewed records are protected. Pi transcripts, instructions, operation receipts and tool evidence are not expired by this policy. See [history retention and performance measurements](docs/HISTORY_RETENTION.md).
 
 Chat answers, model reasoning, progress updates, inbox notification bodies and quoted notifications use the same Markdown/GFM display. Headings, emphasis, lists, tables, links and code blocks render while preserving the original saved text. Reasoning continues to stream inside its bounded panel and keeps your reading position when you scroll up. Tool logs, diagnostics and approval arguments are shown literally; native desktop notifications use the operating system's plain-text display.
 

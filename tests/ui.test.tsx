@@ -165,12 +165,12 @@ Object.assign(globalThis, {
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : undefined;
     calls.push({ path, method, body });
     let result: unknown = { ok: true };
-    if (path === '/api/state' && deferredStateResponse) {
+    if ((path === '/api/state' || path === '/api/state?protocol=3') && deferredStateResponse) {
       const pending = deferredStateResponse;
       deferredStateResponse = null;
       return pending;
     }
-    if (path === '/api/state') result = structuredClone(state);
+    if ((path === '/api/state' || path === '/api/state?protocol=3')) result = structuredClone(state);
     else if (path === '/api/auth' && method === 'GET')
       result = { required: authRequired, authenticated: true };
     else if (path === '/api/auth' && method === 'DELETE') result = { ok: true };

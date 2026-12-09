@@ -1,4 +1,5 @@
 import test, { type TestContext } from 'node:test';
+import { fullBehaviorTest } from './fixtures/test-coverage.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -361,7 +362,7 @@ test('browser_release uses the trusted task scope without approval and permits l
   assert.equal(f.store.list('approvals').length, 0);
 });
 
-test('browser_release rejects model-supplied scopes and malformed reasons before calling the manager', async (t) => {
+fullBehaviorTest('browser_release rejects model-supplied scopes and malformed reasons before calling the manager', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   const run = f.make();
   const release = t.mock.method(f.browser, 'yieldTask');
@@ -437,7 +438,7 @@ test('new open calls revisit the same URL while recovery of the same Pi call ret
   assert.equal(f.fake.executed.length, 4);
 });
 
-test('empty provider tool-call IDs represent fresh open requests rather than one recovered call', async (t) => {
+fullBehaviorTest('empty provider tool-call IDs represent fresh open requests rather than one recovered call', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const run = f.make();
@@ -448,7 +449,7 @@ test('empty provider tool-call IDs represent fresh open requests rather than one
   assert.equal(f.fake.executed.length, 2);
 });
 
-test('an uncertain open still prevents retry when the provider omits tool-call IDs', async (t) => {
+fullBehaviorTest('an uncertain open still prevents retry when the provider omits tool-call IDs', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const run = f.make();
@@ -460,7 +461,7 @@ test('an uncertain open still prevents retry when the provider omits tool-call I
   assert.equal(f.fake.executed.length, 1);
 });
 
-test('Auto reviews each new open call without another approval when restoring the same completed call', async (t) => {
+fullBehaviorTest('Auto reviews each new open call without another approval when restoring the same completed call', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const run = f.make();
@@ -490,7 +491,7 @@ test('Auto reviews each new open call without another approval when restoring th
   assert.equal(f.fake.executed.length, 2);
 });
 
-test('new opens require Auto approval even when prepared arguments match an older receipt', async (t) => {
+fullBehaviorTest('new opens require Auto approval even when prepared arguments match an older receipt', async (t) => {
   for (const urlMode of ['unchanged', 'normalized'] as const) {
     await t.test(urlMode, async (t) => {
       const f = await fixture(t);
@@ -527,7 +528,7 @@ test('new opens require Auto approval even when prepared arguments match an olde
   }
 });
 
-test('changing Auto to Ask during admission preserves the new open call approval scope', async (t) => {
+fullBehaviorTest('changing Auto to Ask during admission preserves the new open call approval scope', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const run = f.make();
@@ -561,7 +562,7 @@ test('changing Auto to Ask during admission preserves the new open call approval
   assert.equal(f.fake.executed.length, 2);
 });
 
-test('one-time work continuations issue fresh opens even when their Pi call IDs match earlier tasks', async (t) => {
+fullBehaviorTest('one-time work continuations issue fresh opens even when their Pi call IDs match earlier tasks', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const root = f.make();
@@ -588,7 +589,7 @@ test('one-time work continuations issue fresh opens even when their Pi call IDs 
   assert.equal(f.fake.executed.length, 3);
 });
 
-test('legacy completed opens created before or after reservation binding cannot replace a new observation', async (t) => {
+fullBehaviorTest('legacy completed opens created before or after reservation binding cannot replace a new observation', async (t) => {
   for (const receiptScope of ['before-reservation', 'work-run'] as const) {
     await t.test(receiptScope, async (t) => {
       const f = await fixture(t, { browser: { permission: 'allow' } });
@@ -641,7 +642,7 @@ test('failed opens prevent new calls and work continuations from blindly retryin
   assert.equal(f.fake.executed.length, 1);
 });
 
-test('a claimed open blocks another call until its real outcome has been recorded', async (t) => {
+fullBehaviorTest('a claimed open blocks another call until its real outcome has been recorded', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const root = f.make();
@@ -679,7 +680,7 @@ test('a claimed open blocks another call until its real outcome has been recorde
   assert.equal(f.fake.executed.length, 2);
 });
 
-test('an open waiting for approval rechecks uncertainty from another call before browser issuance', async (t) => {
+fullBehaviorTest('an open waiting for approval rechecks uncertainty from another call before browser issuance', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const root = f.make();
@@ -712,7 +713,7 @@ test('an open waiting for approval rechecks uncertainty from another call before
   );
 });
 
-test('a completed work receipt cannot hide an uncertain legacy task open', async (t) => {
+fullBehaviorTest('a completed work receipt cannot hide an uncertain legacy task open', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const root = f.make();
@@ -750,7 +751,7 @@ test('a completed work receipt cannot hide an uncertain legacy task open', async
   assert.equal(f.fake.executed.length, 0);
 });
 
-test('a successful earlier open never clears the uncertainty of a later new call', async (t) => {
+fullBehaviorTest('a successful earlier open never clears the uncertainty of a later new call', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const run = f.make();
@@ -765,7 +766,7 @@ test('a successful earlier open never clears the uncertainty of a later new call
   assert.equal(f.fake.executed.length, 2);
 });
 
-test('legacy started and failed opens retain their barrier across reservation binding and new calls', async (t) => {
+fullBehaviorTest('legacy started and failed opens retain their barrier across reservation binding and new calls', async (t) => {
   for (const status of ['started', 'failed'] as const) {
     for (const receiptScope of ['before-reservation', 'work-run'] as const) {
       await t.test(`${status}: ${receiptScope}`, async (t) => {
@@ -804,7 +805,7 @@ test('legacy started and failed opens retain their barrier across reservation bi
   }
 });
 
-test('new opens still respect current Chrome and work authorization after a prior successful open', async (t) => {
+fullBehaviorTest('new opens still respect current Chrome and work authorization after a prior successful open', async (t) => {
   const changes: Array<{
     name: string;
     revoke: (f: Awaited<ReturnType<typeof fixture>>) => void;
@@ -867,7 +868,7 @@ test('new opens still respect current Chrome and work authorization after a prio
   }
 });
 
-test('aborting an open before browser issuance retains the uncertainty barrier for later calls', async (t) => {
+fullBehaviorTest('aborting an open before browser issuance retains the uncertainty barrier for later calls', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();
   const run = f.make();
@@ -1613,7 +1614,7 @@ test('browser APIs authenticate before protecting origins and only explicit conn
   assert.equal(f.fake.disconnectCalls, 1);
 });
 
-test('browser settings merge partial patches, lock mode and vision changes, and permit immediate disable or denial', async (t) => {
+fullBehaviorTest('browser settings merge partial patches, lock mode and vision changes, and permit immediate disable or denial', async (t) => {
   const f = await fixture(t);
   assert.equal((await f.patch({ permission: 'ask' })).statusCode, 200);
   assert.deepEqual(f.store.settings().browser, {
@@ -1661,7 +1662,7 @@ test('browser settings merge partial patches, lock mode and vision changes, and 
   });
 });
 
-test('new and missing browser bindings use dedicated Chrome and invalid settings are rejected', async (t) => {
+fullBehaviorTest('new and missing browser bindings use dedicated Chrome and invalid settings are rejected', async (t) => {
   const f = await fixture(t);
   f.store.patch('bots', 'bot_aster', { browser: undefined });
   f.store.seed();
@@ -1990,7 +1991,7 @@ test('room pause preserves an issued browser action and its receipt, then parks 
   assert.equal(f.fake.executed.length, 2, 'the completed browser mutation is never replayed');
 });
 
-test('approving a paused browser request preserves the approval and executes the original plan only after resume', async (t) => {
+fullBehaviorTest('approving a paused browser request preserves the approval and executes the original plan only after resume', async (t) => {
   const f = await fixture(t, { browser: { permission: 'ask' } });
   await f.fake.connect();
   const run = f.make();
@@ -2072,7 +2073,7 @@ test('a paused upload retains its reviewed files and original browser plan until
   );
 });
 
-test('paused browser approval lends a one-profile pool to another room and never silently reprepares an evicted plan', async (t) => {
+fullBehaviorTest('paused browser approval lends a one-profile pool to another room and never silently reprepares an evicted plan', async (t) => {
   const f = await fixture(t, { browser: { permission: 'ask', maxConcurrentBrowsers: 1 } });
   await f.browser.connectBot('bot_nova', 'room_lounge');
   const dedicated = [...f.dedicated.values()][0];
@@ -2116,7 +2117,7 @@ test('paused browser approval lends a one-profile pool to another room and never
   assert.equal(f.browser.status().pool!.waiting, 0);
 });
 
-test('browser approval lifetime survives residency release but explicit disconnect still cancels it', async (t) => {
+fullBehaviorTest('browser approval lifetime survives residency release but explicit disconnect still cancels it', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const signal = new AbortController().signal;
@@ -2134,7 +2135,7 @@ test('browser approval lifetime survives residency release but explicit disconne
   assert.equal(resumed.signal.aborted, true);
 });
 
-test('a pause racing the transition into browser approval parks before creating a pending request', async (t) => {
+fullBehaviorTest('a pause racing the transition into browser approval parks before creating a pending request', async (t) => {
   const f = await fixture(t, { browser: { permission: 'ask' } });
   await f.fake.connect();
   const run = f.make();
@@ -2223,7 +2224,7 @@ test('Auto applies assigned saved credentials on Google and Amazon login origins
   }
 });
 
-test('Auto saved-password use does not authorize a normal text fill or accept a model-provided approval flag', async (t) => {
+fullBehaviorTest('Auto saved-password use does not authorize a normal text fill or accept a model-provided approval flag', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const account = sharedService(f);
@@ -2248,7 +2249,7 @@ test('Auto saved-password use does not authorize a normal text fill or accept a 
   assert.equal(f.fake.executed.length, 1);
 });
 
-test('changing Auto to Ask while recording a saved-password grant cannot reuse that grant as Ask approval', async (t) => {
+fullBehaviorTest('changing Auto to Ask while recording a saved-password grant cannot reuse that grant as Ask approval', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const account = sharedService(f);
@@ -2280,7 +2281,7 @@ test('changing Auto to Ask while recording a saved-password grant cannot reuse t
   assert.equal(f.fake.executed.length, 0);
 });
 
-test('saved-password diagnostics distinguish missing values, stale revisions and denied access without private data', async (t) => {
+fullBehaviorTest('saved-password diagnostics distinguish missing values, stale revisions and denied access without private data', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const account = sharedService(f);
@@ -2385,7 +2386,7 @@ test('saved credentials remain in their room unless deliberately shared across r
   assert.deepEqual(f.fake.resolvedCredentials, ['LOOM_SAVED_SHARED_CREDENTIAL_93283']);
 });
 
-test('moving a service to another room blocks pending and just-in-time credential application', async (t) => {
+fullBehaviorTest('moving a service to another room blocks pending and just-in-time credential application', async (t) => {
   for (const stage of ['approval', 'execution'] as const)
     await t.test(stage, async (t) => {
       const f = await fixture(t, {
@@ -2423,7 +2424,7 @@ test('moving a service to another room blocks pending and just-in-time credentia
     });
 });
 
-test('service credential use rejects unshared, stale, disabled and malformed references before Chrome approval', async (t) => {
+fullBehaviorTest('service credential use rejects unshared, stale, disabled and malformed references before Chrome approval', async (t) => {
   const f = await fixture(t);
   await f.fake.connect();
   const run = f.make();
@@ -2518,7 +2519,7 @@ test('the final browser admission rechecks service access and never overrides Ch
   assert.equal(f.fake.resolvedCredentials.length, 0);
 });
 
-test('repeated browser guards read only current scope despite unrelated conversation history', async (t) => {
+fullBehaviorTest('repeated browser guards read only current scope despite unrelated conversation history', async (t) => {
   for (const operation of ['click', 'saved credential', 'upload'] as const) {
     await t.test(operation, async (t) => {
       const f = await fixture(t, { browser: { permission: 'allow' } });
@@ -2577,7 +2578,7 @@ test('repeated browser guards read only current scope despite unrelated conversa
   }
 });
 
-test('point-read browser guards observe revocation between requests without a cached snapshot', async (t) => {
+fullBehaviorTest('point-read browser guards observe revocation between requests without a cached snapshot', async (t) => {
   for (const change of ['permission', 'bot', 'membership', 'service revision', 'service removed']) {
     await t.test(change, async (t) => {
       const f = await fixture(t, { browser: { permission: 'allow' } });

@@ -6,11 +6,14 @@ import { join, resolve } from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Store } from './store.js';
+import { createReasoningMigration } from './reasoning-migration.js';
 import { ACTIVE, Controller, VERSION, problem } from './controller.js';
 import { createRuntime } from './runtime/index.js';
 import type { Runtime, RuntimeHost, RuntimeShutdownReason } from './runtime/contract.js';
 import { createScheduler } from './scheduler.js';
 import { registerRoutes } from './routes.js';
+import { createTaskStorage } from './task-storage.js';
+import { registerTaskStorageRoutes } from './task-storage-routes.js';
 import { registerWorkspacePickerRoutes, type NativeFolderPicker } from './native-folder.js';
 import {
   createAvatarGenerations,
@@ -88,6 +91,10 @@ export async function createApp(options: AppOptions) {
     let verified = !updateMaintenance;
     controller.maintenance = updateMaintenance;
     startupCleanup.push(() => controller.shutdown('startup_failure'));
+    const reasoningMigration = createReasoningMigration({ store, changed: controller.changed, isPaused: () => controller.closing || controller.maintenance || Boolean(options.dataTransfer?.maintenance) });
+    startupCleanup.push(() => reasoningMigration.shutdown());
+    const taskStorage = createTaskStorage({ store, changed: controller.changed, isPaused: () => controller.closing || controller.maintenance || Boolean(options.dataTransfer?.maintenance) });
+    startupCleanup.push(() => taskStorage.shutdown());
     const imageStorage = createImageStorage({
       store,
       onChanged: controller.changed,
@@ -458,7 +465,10 @@ export async function createApp(options: AppOptions) {
       reply.header('Set-Cookie', 'loom_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
       return { ok: true };
     });
-    app.get('/api/state', async () => controller.getSnapshot());
+    app.get('/api/state', async (req) => {
+      const requested = req.headers['x-loom-protocol'] ?? (req.query as { protocol?: string }).protocol;
+      return requested === '4' || requested === '5' ? controller.getBrowserSnapshot(requested === '5') : controller.getSnapshot(requested === '3');
+    });
     app.get('/api/events', async (req, reply) => {
       reply.hijack();
       reply.raw.writeHead(200, {
@@ -468,7 +478,8 @@ export async function createApp(options: AppOptions) {
         'X-Accel-Buffering': 'no',
         'X-Content-Type-Options': 'nosniff',
       });
-      const protocol = (req.query as { protocol?: string }).protocol === '2' ? 2 : 1;
+      const requested = (req.query as { protocol?: string }).protocol;
+      const protocol = requested === '5' ? 5 : requested === '4' ? 4 : requested === '3' ? 3 : requested === '2' ? 2 : 1;
       eventStreams.add(reply.raw, () => authenticated(req.headers), protocol);
     });
     registerWorkspacePickerRoutes(app, options.folderPicker);
@@ -543,7 +554,8 @@ export async function createApp(options: AppOptions) {
     app.get('/api/bots/:id/browser', missingBrowserScope);
     app.post('/api/bots/:id/browser/connect', missingBrowserScope);
     app.delete('/api/bots/:id/browser/connect', missingBrowserScope);
-    registerRoutes(app, { store, controller, scheduler, roomDeletions });
+    registerRoutes(app, { store, controller, scheduler, roomDeletions, taskStorage });
+    registerTaskStorageRoutes(app, taskStorage);
     registerDataTransferRoutes(app, options.dataTransfer);
     registerImageTestRoutes(app, imageTests);
     registerImageStorageRoutes(app, imageStorage);
@@ -568,6 +580,10 @@ export async function createApp(options: AppOptions) {
     app.addHook('onReady', async () => {
       if (options.scheduler !== false && !updateMaintenance) scheduler.start();
       imageStorage.start();
+      if (options.scheduler !== false) {
+        reasoningMigration.start();
+        taskStorage.start();
+      }
       app.log.info(
         { event: 'loom_started', version: VERSION, updateVerification: updateMaintenance },
         'Agent Loom server started.',
@@ -580,6 +596,8 @@ export async function createApp(options: AppOptions) {
       // Close admission before awaiting other services. Each interrupted task
       // retains the same concrete shutdown cause, even if cleanup takes time.
       controller.closing = true;
+      reasoningMigration.shutdown();
+      taskStorage.shutdown();
       app.log.info(
         {
           event: 'loom_shutdown',

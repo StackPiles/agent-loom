@@ -42,7 +42,7 @@ export function RoomDeletionDialog({ room, onClose }: { room: Room; onClose: () 
     (task) => task.roomId === room.id && activeStatuses.includes(task.status),
   ).length;
   const counts = [
-    [t('会話', 'Messages'), data.messages.filter((item) => item.roomId === room.id).length],
+    [t('会話', 'Messages'), data.browserHistory?.rooms[room.id]?.total ?? data.messages.filter((item) => item.roomId === room.id).length],
     [t('記憶', 'Memories'), data.memories.filter((item) => item.roomId === room.id).length],
     [t('スキル', 'Skills'), data.skills.filter((item) => item.roomId === room.id).length],
     [t('自動化', 'Automations'), data.automations.filter((item) => item.roomId === room.id).length],

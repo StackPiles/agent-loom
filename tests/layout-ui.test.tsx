@@ -202,7 +202,7 @@ Object.assign(globalThis, {
       'Changing the layout must not mutate server data or act on approvals.',
     );
     return new Response(
-      JSON.stringify(path === '/api/state' ? structuredClone(state) : { ok: true }),
+      JSON.stringify((path === '/api/state' || path === '/api/state?protocol=3') ? structuredClone(state) : { ok: true }),
       { headers: { 'Content-Type': 'application/json' } },
     );
   },
