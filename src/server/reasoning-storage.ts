@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { Message } from '../shared/types.js';
+import type { Message, ReasoningPage } from '../shared/types.js';
+export type { ReasoningPage } from '../shared/types.js';
 import type { Store } from './store.js';
 
 /**
@@ -42,14 +43,7 @@ interface ReasoningChunk extends Scope {
   sha256: string;
 }
 
-export interface ReasoningPage {
-  offset: number;
-  nextOffset: number;
-  totalLength: number;
-  text: string;
-  truncated: boolean;
-  hasMore: boolean;
-}
+export const LEGACY_REASONING_LIMIT = 64_000;
 
 const invalid = () => new Error('Reasoning storage is missing, inconsistent or damaged.');
 
@@ -225,7 +219,7 @@ export function migrateMessageReasoning(store: Store, messageId: string): Reason
       )
         throw invalid();
     }
-    store.patch<Message>('messages', message.id, { reasoning: undefined });
+    store.patch<Message>('messages', message.id, { reasoning: undefined, reasoningStorage: 'chunks' });
     return index;
   });
 }
@@ -245,7 +239,10 @@ export function appendStoredReasoning(
     }
     if (!delta) return index;
     if (index && message.reasoning !== undefined) throw invalid();
-    return writeDelta(store, message, index ?? emptyIndex(message), delta);
+    const next = writeDelta(store, message, index ?? emptyIndex(message), delta);
+    if (message.reasoningStorage !== 'chunks')
+      store.patch<Message>('messages', message.id, { reasoningStorage: 'chunks' });
+    return next;
   });
 }
 
@@ -333,4 +330,78 @@ export function validateReasoningArchiveRecord(
     REASONING_PREVIEW_UNITS,
   );
   if (!page || index.preview !== tail(page.text)) throw invalid();
+}
+
+/** A non-mutating read that works both before and after the legacy migration. */
+export function readMessageReasoningPage(
+  store: ReasoningReader,
+  messageId: string,
+  offset: number,
+  limit = REASONING_PAGE_MAX_UNITS,
+): ReasoningPage | undefined {
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > REASONING_PAGE_MAX_UNITS
+  )
+    throw new RangeError('Invalid reasoning page range.');
+  const message = getMessage(store, messageId);
+  const index = readIndex(store, message);
+  if (index) return readStoredReasoningPage(store, messageId, offset, limit);
+  if (message.reasoningStorage === 'chunks') throw invalid();
+  if (message.reasoning === undefined && !message.reasoningTruncated) return undefined;
+  const text = message.reasoning ?? '';
+  if (offset > text.length) throw new RangeError('Reasoning offset exceeds stored length.');
+  const end = Math.min(text.length, offset + limit);
+  return {
+    offset,
+    nextOffset: end,
+    totalLength: text.length,
+    text: text.slice(offset, end),
+    truncated: Boolean(message.reasoningTruncated),
+    hasMore: end < text.length,
+  };
+}
+
+/**
+ * Old clients retain their bounded prefix; the new client receives only a
+ * bounded tail and its authoritative length. Neither projection changes storage.
+ * Only messages marked as chunk-backed require a lookup on the snapshot path.
+ */
+export function projectMessageReasoning(
+  store: ReasoningReader,
+  message: Message,
+  previewOnly: boolean,
+): Message {
+  const { reasoningStorage, reasoningLength: _length, ...rest } = message;
+  if (reasoningStorage !== 'chunks') {
+    if (!previewOnly || (message.reasoning?.length ?? 0) <= REASONING_PREVIEW_UNITS)
+      return rest;
+    return {
+      ...rest,
+      reasoning: tail(message.reasoning!),
+      reasoningLength: message.reasoning!.length,
+    };
+  }
+  const index = readIndex(store, message);
+  if (!index || message.reasoning !== undefined) throw invalid();
+  if (previewOnly) {
+    return {
+      ...rest,
+      reasoning: index.preview,
+      reasoningLength: index.length,
+      reasoningTruncated: index.truncated,
+    };
+  }
+  const page = readStoredReasoningPage(store, message.id, 0, LEGACY_REASONING_LIMIT);
+  if (!page) throw invalid();
+  let prefix = page.text;
+  if (page.hasMore && /[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
+  return {
+    ...rest,
+    reasoning: prefix,
+    reasoningTruncated: page.truncated || page.hasMore,
+  };
 }
