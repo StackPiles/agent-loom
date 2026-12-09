@@ -64,7 +64,7 @@ export function TaskStorageSettings() {
         <span><HardDrive size={20} /></span>
         <div>
           <h2>{t('タスクログのストレージ', 'Task log storage')}</h2>
-          <p>{t('完了したタスクの推論ログを圧縮・整理します。依頼、回答、実行・承認記録は保持します。', 'Compress and clean up reasoning for completed tasks. Requests, answers, execution and approval records are retained.')}</p>
+          <p>{t('完了したタスクの推論ログとツール詳細を可逆圧縮します。削除対象は推論ログだけです。', 'Compress completed reasoning and tool details losslessly. Only reasoning is eligible for deletion.')}</p>
         </div>
         <Button type="button" variant="ghost" icon={expanded ? ChevronUp : ChevronDown}
           aria-expanded={expanded} aria-controls="task-storage-panel" disabled={busy}
@@ -83,7 +83,7 @@ export function TaskStorageSettings() {
         {policy && <div className="storage-policy">
           <Toggle checked={policy.autoCompress} disabled={disabled}
             label={t('自動圧縮（可逆）', 'Automatic lossless compression')}
-            description={t('全文表示の内容は変わりません。', 'Full reasoning remains readable.')}
+            description={t('推論全文とツール詳細の内容は変わりません。', 'Full reasoning and tool details remain readable.')}
             onChange={(autoCompress) => setPolicy({ ...policy, autoCompress })} />
           <Field label={t('圧縮までの日数', 'Days before compression')}>
             <input type="number" min={1} max={3650} step={1} value={policy.compressAfterDays} disabled={disabled}

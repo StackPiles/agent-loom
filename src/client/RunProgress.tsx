@@ -22,6 +22,7 @@ import { activeStatuses, dateLabel, useApp, type Locale } from './context';
 import { Button, Markdown, Status } from './components';
 import { ApprovalCard } from './ApprovalCard';
 import { ReasoningDialog } from './ReasoningDialog';
+import { ActivityDetail } from './ActivityDetail';
 import { getTaskStatus } from './task-status';
 import { TaskScheduling, taskQueueDetail } from './TaskScheduling';
 import { TaskRecoveryActions } from './TaskRecovery';
@@ -568,7 +569,7 @@ const ActivityStep = memo(
               record={activityDiagnostic(diagnosticVersion, activity, owningMessageId)}
             />
           ) : (
-            <pre className="run-step-detail">{activity.detail}</pre>
+            <ActivityDetail activity={activity} expanded={expanded} className="run-step-detail" />
           ))}
       </details>
     );
@@ -579,6 +580,8 @@ const ActivityStep = memo(
     previous.owningMessageId === next.owningMessageId &&
     previous.runState === next.runState &&
     previous.activity.title === next.activity.title &&
+    previous.activity.id === next.activity.id &&
+    previous.activity.detailLength === next.activity.detailLength &&
     previous.activity.detail === next.activity.detail &&
     previous.activity.kind === next.activity.kind &&
     previous.activity.status === next.activity.status &&

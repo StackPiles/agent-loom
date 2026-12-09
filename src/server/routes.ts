@@ -126,6 +126,14 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
     reply.header('Cache-Control', 'no-store');
     return message;
   });
+  app.get('/api/activities/:id/detail', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const activity = required<import('../shared/types.js').Activity>(store, 'activities', id);
+    const room = store.get<Room>('rooms', activity.roomId);
+    if (!room || room.deletion) problem('Activity room is unavailable.', 404);
+    reply.header('Cache-Control', 'no-store');
+    return { id: activity.id, detail: activity.detail };
+  });
   app.get('/api/messages/:id/reasoning', async (req, reply) => {
     const { id } = z.object({ id: short }).parse(req.params);
     const { offset, limit } = z

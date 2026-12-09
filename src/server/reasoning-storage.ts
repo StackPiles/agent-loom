@@ -443,6 +443,23 @@ export function validateReasoningArchiveRecord(
   if (!page || index.preview !== tail(page.text)) throw invalid();
 }
 
+/** Decode bounded pages for dependency scans, retaining a suffix across page boundaries. */
+export function visitReasoningDependencyText(store: Store, messageId: string, visit: (text: string) => void): void {
+  const index = getStoredReasoningIndex(store, messageId);
+  if (!index) throw invalid();
+  if (index.expiredAt) return;
+  let offset = 0;
+  let tail = '';
+  while (offset < index.length) {
+    const page = readStoredReasoningPage(store, messageId, offset);
+    if (!page || page.nextOffset <= offset) throw invalid();
+    const text = tail + page.text;
+    visit(text);
+    tail = text.slice(-256);
+    offset = page.nextOffset;
+  }
+}
+
 /** A non-mutating read that works both before and after the legacy migration. */
 export function readMessageReasoningPage(
   store: ReasoningReader,

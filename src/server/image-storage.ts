@@ -39,6 +39,8 @@ import {
 import { readGeneratedImage } from './runtime/images.js';
 import { retainedSessionImageHashes } from './runtime/session-images.js';
 import type { Store } from './store.js';
+import { REASONING_CHUNK_KIND, REASONING_INDEX_KIND, visitReasoningDependencyText } from './reasoning-storage.js';
+import { ACTIVITY_DETAIL_KIND, readActivityDependencyText } from './activity-storage.js';
 
 const IMAGE_ID = /^img_[a-f0-9]{64}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -220,8 +222,11 @@ function imageDependencies(store: Store, images: readonly GeneratedImage[]): Ref
       (row.kind === 'wakeups' && ['scheduled', 'dispatched'].includes(value.status ?? '')) ||
       (['avatarGenerations', 'imageTests'].includes(row.kind) &&
         ['queued', 'generating', 'running'].includes(value.status ?? ''))
-    )
-      collect(row.data, result);
+    ) {
+      if (row.kind === REASONING_INDEX_KIND) visitReasoningDependencyText(store, row.id, (text) => collect(text, result));
+      else if (row.kind === ACTIVITY_DETAIL_KIND) collect(readActivityDependencyText(store, row.id), result);
+      else if (row.kind !== REASONING_CHUNK_KIND) collect(row.data, result);
+    }
   }
   const root = realpathSync.native(store.dataDir);
   for (const components of sessionDirectories.values())

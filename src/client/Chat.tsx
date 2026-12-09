@@ -53,6 +53,7 @@ import { RoomDeletionDialog, RoomDeletionStatus } from './RoomDeletion';
 import { retainRoomEntries } from './room-drafts';
 import { ApprovalCard } from './ApprovalCard';
 import { RunProgress, activityTitle } from './RunProgress';
+import { TimelineActivityDetail } from './ActivityDetail';
 import { isArchivedTask } from './TaskArchive';
 import { TaskHistoryControls } from './TaskHistory';
 import { TaskDetailsProvider } from './TaskRecovery';
@@ -1606,14 +1607,7 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
                     </div>
                     <strong>{activityTitle(item, locale)}</strong>
                     {item.detail && (
-                      <details>
-                        <summary>{t('内容を確認', 'View details')}</summary>
-                        {item.kind === 'progress' ? (
-                          <Markdown>{item.detail}</Markdown>
-                        ) : (
-                          <pre>{item.detail}</pre>
-                        )}
-                      </details>
+                      <TimelineActivityDetail activity={item} label={t('内容を確認', 'View details')} />
                     )}
                   </div>
                 ))}

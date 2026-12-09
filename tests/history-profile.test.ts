@@ -62,6 +62,8 @@ test('synthetic baseline exercises the real Store, Controller and client event r
     historicalMessages: 20, tasks: 10, activities: 20, rooms: 10, liveMessages: 1,
   });
   assert.ok(report.snapshotBytes > 0);
+  assert.equal(report.browser.messageCount, 21);
+  assert.ok(report.browser.snapshotBytes > 0);
   for (const metric of [
     report.snapshotRead, report.snapshotEncode, report.snapshotDecode,
     report.clientReducer, report.serverAppend, report.roomSelectionProxy,

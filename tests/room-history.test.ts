@@ -3,8 +3,12 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Message } from '../src/shared/types.js';
+import type { Message, Task } from '../src/shared/types.js';
 import { Store } from '../src/server/store.js';
+import { Controller } from '../src/server/controller.js';
+import { SnapshotChanges } from '../src/server/snapshot-patches.js';
+import { applyEvent } from '../src/client/api.js';
+import { chronologicalRoomMessages, mergeOlderRoomPage, discardOtherRoomPages } from '../src/client/browser-history.js';
 import { readRoomHistoryPage } from '../src/server/room-history.js';
 import { appendStoredReasoning } from '../src/server/reasoning-storage.js';
 
@@ -43,6 +47,65 @@ test('room history pages use storage order, remain bounded and reject another ro
     assert.throws(() => readRoomHistoryPage(store, 'room_lounge', undefined, 101), /page size/);
     assert.throws(() => readRoomHistoryPage(store, 'missing'), /not found/i);
   } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('browser snapshot bounds the live window and retains explicitly loaded older pages', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loom-browser-history-'));
+  const store = new Store(root);
+  let controller: Controller | undefined;
+  try {
+    store.seed();
+    controller = new Controller(store);
+    const stamp = '2026-01-01T00:00:00.000Z';
+    const task: Task = {
+      id: 'active_task', roomId: 'room_lounge', botId: 'bot_aster', rootTaskId: 'active_task',
+      depth: 0, kind: 'chat', status: 'running', prompt: 'request', output: '',
+      createdAt: stamp, updatedAt: stamp, inputTokens: 0, outputTokens: 0,
+    };
+    store.put('tasks', task);
+    const add = (id: string, taskId?: string) => store.put('messages', {
+      id, roomId: 'room_lounge', authorType: 'bot', authorId: 'bot_aster',
+      body: 'answer ' + id, status: 'complete', createdAt: stamp,
+      ...(taskId ? { taskId } : {}),
+    } satisfies Message);
+    add('old_active_1', task.id);
+    add('old_active_2', task.id);
+    for (let i = 0; i < 205; i++) add('m' + i);
+    store.db.exec("UPDATE objects SET created_at='2026-01-01T00:00:00.000Z' WHERE kind='messages'");
+    const initial = controller.getBrowserSnapshot();
+    assert.equal(initial.messages.length, 101);
+    assert.equal(initial.browserHistory?.rooms.room_lounge?.total, 207);
+    assert.equal(controller.getSnapshot().messages.length, 207);
+    assert.equal(initial.browserHistory?.taskRuns[task.id]?.length, 2);
+    assert.ok(initial.messages.some(message => message.id === 'old_active_2'));
+    const recent = chronologicalRoomMessages(initial, task.roomId, initial.messages);
+    assert.equal(recent.length, 100);
+    const before = recent[0]!.id;
+    const loaded = mergeOlderRoomPage(initial, task.roomId, before, readRoomHistoryPage(store, task.roomId, before))!;
+    assert.equal(chronologicalRoomMessages(loaded, task.roomId, loaded.messages).length, 200);
+    const changes = new SnapshotChanges();
+    const stop = store.observeChanges(change => changes.record(change));
+    try {
+      add('new_live');
+      store.patch<Message>('messages', 'm0', { body: 'updated outside loaded window' });
+    } finally { stop(); }
+    const patch = controller.projectBrowserStatePatch(changes.flush(store, initial.queue));
+    const next = applyEvent(loaded, { id: 1, type: 'state_patch', data: patch })!;
+    const visible = chronologicalRoomMessages(next, task.roomId, next.messages);
+    assert.equal(visible.length, 201);
+    assert.equal(visible[0]?.id, 'm5');
+    assert.equal(visible.at(-1)?.id, 'new_live');
+    assert.ok(!next.messages.some(message => message.id === 'm0'));
+    assert.equal(next.browserHistory?.rooms.room_lounge?.total, 208);
+    assert.equal(controller.getSnapshot().messages.length, 208);
+    const switched = discardOtherRoomPages(next, 'another_room')!;
+    assert.equal(chronologicalRoomMessages(switched, task.roomId, switched.messages).length, 100);
+    assert.equal(switched.messages.length, 101);
+  } finally {
+    if (controller) await controller.shutdown();
     store.close();
     rmSync(root, { recursive: true, force: true });
   }

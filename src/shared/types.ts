@@ -321,6 +321,8 @@ export interface Activity {
   approvalRule?: string;
   title: string;
   detail: string;
+  /** Present only when the browser received a bounded tool-detail preview. */
+  detailLength?: number;
   status: 'running' | 'success' | 'error' | 'pending';
   createdAt: string;
 }

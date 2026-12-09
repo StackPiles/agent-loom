@@ -1,5 +1,6 @@
 import type { Message, Room } from '../shared/types.js';
 import { LEGACY_REASONING_LIMIT, migrateMessageReasoning } from './reasoning-storage.js';
+import { canSeparateActivity, type StoredActivity } from './activity-storage.js';
 import { recordMemoryDiagnostic } from './memory-diagnostics.js';
 import type { Store } from './store.js';
 
@@ -45,6 +46,21 @@ export function migrateLegacyReasoningBatch(
         } catch {
           // Retain the original; do not log user text or repeatedly retry in this pass.
           result.failed++;
+        }
+      }
+    }
+    if (row.kind === 'activities') {
+      const activity = store.getRaw<StoredActivity>('activities', row.id);
+      if (activity && activity.detailStorage === undefined && canSeparateActivity(activity)) {
+        if (units && units + activity.detail.length > 256 * 1024) break;
+        const room = store.get<Room>('rooms', activity.roomId);
+        if (!room || room.deletion) result.skipped++;
+        else {
+          units += activity.detail.length;
+          try {
+            store.put('activities', activity);
+            result.migrated++;
+          } catch { result.failed++; }
         }
       }
     }

@@ -116,7 +116,7 @@ export function compareHistoryMessages(a: Message, b: Message): number {
   const x = a.historyPosition;
   const y = b.historyPosition;
   if (x && y) return x.createdAt < y.createdAt ? -1 : x.createdAt > y.createdAt ? 1 : x.rowid - y.rowid;
-  return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+  return (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id);
 }
 
 export function readBrowserMessageHistory(

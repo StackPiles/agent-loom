@@ -60,6 +60,7 @@ import { recoverLegacyUpdateWork } from './update-work-recovery.js';
 import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
 import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
+import { projectActivityPreview, type StoredActivity } from './activity-storage.js';
 import {
   appendStoredReasoning,
   getStoredReasoningIndex,
@@ -251,7 +252,7 @@ export class Controller implements RuntimeHost {
       }),
       tasks,
       taskInputs: listTaskInputs(s),
-      activities: s.list('activities'),
+      activities: paged ? s.listRaw<StoredActivity>('activities').map(projectActivityPreview) : s.list('activities'),
       approvals: s.list('approvals'),
       skills: s.list<Skill>('skills').map(normalizeSkill),
       memories: s.list<Memory>('memories').map(normalizeMemory),
@@ -269,7 +270,21 @@ export class Controller implements RuntimeHost {
     return this.getSnapshot(true, true);
   }
   projectBrowserStatePatch(patch: SnapshotPatch): SnapshotPatch {
-    return projectBrowserHistoryPatch(this.store, patch);
+    const projected = projectBrowserHistoryPatch(this.store, patch);
+    const activities = projected.collections.activities;
+    if (!activities) return projected;
+    return {
+      ...projected,
+      collections: {
+        ...projected.collections,
+        activities: {
+          ...activities,
+          upsert: activities.upsert.map((activity) =>
+            projectActivityPreview(this.store.getRaw<StoredActivity>('activities', activity.id) ?? activity),
+          ),
+        },
+      },
+    };
   }
   /** Transform the committed message records for the receiving browser protocol. */
   projectStatePatch(patch: SnapshotPatch, previewOnly: boolean): SnapshotPatch {
@@ -517,10 +532,9 @@ export class Controller implements RuntimeHost {
     required<Task>(this.store, 'tasks', input.taskId);
     const messageId =
       input.messageId ??
-      this.store
-        .list<Message>('messages')
-        .findLast((message) => message.taskId === input.taskId && message.status === 'streaming')
-        ?.id;
+      (this.store.db.prepare(
+        "SELECT id FROM objects WHERE kind='messages' AND json_extract(data,'$.taskId')=? AND json_extract(data,'$.status')='streaming' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+      ).get(input.taskId) as { id: string } | undefined)?.id;
     const activity = this.store.put<Activity>('activities', {
       ...input,
       messageId,

@@ -232,11 +232,21 @@ export async function benchmarkHistory(count) {
     const serverAppend = timed(100, () => controller.appendReasoning(message.id, delta));
     if (!controller.getSnapshot().messages.find((item) => item.id === message.id)?.reasoning?.endsWith(delta.repeat(100)))
       throw new Error('Persisted reasoning mismatch.');
+    snapshot = undefined;
+    let browser = controller.getBrowserSnapshot();
+    const browserRead = timed(3, () => { browser = controller.getBrowserSnapshot(); });
+    let browserEncoded = '';
+    const browserEncode = timed(3, () => { browserEncoded = JSON.stringify(browser); });
+    const browserBytes = Buffer.byteLength(browserEncoded);
+    const browserDecode = timed(3, () => JSON.parse(browserEncoded));
+    const browserMessageCount = browser.messages.length;
+    if (browserMessageCount > 1000) throw new Error('Browser history window exceeded its bound.');
     return {
       format: 1, mode: 'application-history', node: process.version, platform: process.platform,
       fixture: { historicalMessages: count, tasks: count / 2, activities: count, rooms: 10, liveMessages: 1 },
       seedMs, controllerStartupMs, snapshotBytes, snapshotRead, snapshotEncode, snapshotDecode,
       clientReducer, serverAppend, roomSelectionProxy,
+      browser: { messageCount: browserMessageCount, snapshotBytes: browserBytes, snapshotRead: browserRead, snapshotEncode: browserEncode, snapshotDecode: browserDecode },
       memory: { beforeController, afterSnapshot, final: memory() },
       note: 'Synthetic fixture; memory readings are instantaneous, not peak. Server append excludes SSE delivery. Room selection excludes React rendering and layout.',
     };

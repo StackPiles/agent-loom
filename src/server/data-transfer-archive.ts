@@ -38,6 +38,7 @@ import {
 import { ACTIVE, VERSION } from './controller.js';
 import { validateReasoningArchiveRecord } from './reasoning-storage.js';
 import { HISTORY_INDEX_SQL } from './history-index-schema.js';
+import { validateActivityArchiveRecord } from './activity-storage.js';
 import { isTaskStoragePolicy } from '../shared/task-storage.js';
 import type { Task } from '../shared/types.js';
 import { MAX_HANDOFF_LIMIT } from '../shared/handoffs.js';
@@ -1344,6 +1345,15 @@ export async function inspectArchiveDatabase(
         );
       } catch {
         reject('The archive contains invalid reasoning storage.');
+      }
+      try {
+        validateActivityArchiveRecord(
+          { getRaw: <T>(kind: string, id: string) => readSavedRecord(kind, id) as T | undefined },
+          row.kind,
+          row.id,
+        );
+      } catch {
+        reject('The archive contains invalid activity detail storage.');
       }
       validateNotificationMetadata(row.kind, value, readSavedRecord);
       validateServiceAccountSharing(row.kind, value);

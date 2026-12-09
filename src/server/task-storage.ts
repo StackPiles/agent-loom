@@ -1,3 +1,4 @@
+import { ACTIVITY_DETAIL_KIND, compressActivityDetail, type StoredActivity } from './activity-storage.js';
 import type { Message, Room, Task, WorkItem } from '../shared/types.js';
 import {
   DEFAULT_TASK_STORAGE_POLICY,
@@ -42,13 +43,18 @@ export function taskStoragePolicy(store: Store): TaskStoragePolicy {
 /** Fail closed when ownership, completion or durable execution evidence is uncertain. */
 function retentionBlock(store: Store, message: Message, task: Task | undefined): TaskStorageBlock | undefined {
   if (!task || task.id !== message.taskId || task.roomId !== message.roomId ||
-      message.authorType !== 'bot' || message.authorId !== task.botId || !task.rootTaskId)
+      message.authorType !== 'bot' || message.authorId !== task.botId)
     return 'unverified';
-  const room = store.get<Room>('rooms', message.roomId);
+  if (message.status !== 'complete' || message.reasoningStatus !== 'complete') return 'unfinished';
+  return taskRetentionBlock(store, task);
+}
+
+function taskRetentionBlock(store: Store, task: Task): TaskStorageBlock | undefined {
+  if (!task.rootTaskId) return 'unverified';
+  const room = store.get<Room>('rooms', task.roomId);
   if (!room || room.deletion) return 'unverified';
   if (task.keepReasoning) return 'protected';
-  if (message.status !== 'complete' || message.reasoningStatus !== 'complete' ||
-      task.status !== 'completed' || task.contextHold ||
+  if (task.status !== 'completed' || task.contextHold ||
       !task.completedAt || !Number.isFinite(Date.parse(task.completedAt))) return 'unfinished';
   const root = store.get<Task>('tasks', task.rootTaskId);
   if (!root || root.roomId !== task.roomId || root.rootTaskId !== root.id)
@@ -230,10 +236,24 @@ export function createTaskStorage(options: {
       if (!policy.autoCompress && !policy.autoDelete) return schedule(SCAN_INTERVAL);
       const now = clock();
       pruneViews(now);
-      const rows = scan(cursor, BATCH);
+      const rows = store.db.prepare('SELECT rowid,id,kind FROM objects WHERE kind IN (?,?) AND rowid>? ORDER BY rowid LIMIT ?').all(REASONING_INDEX_KIND, ACTIVITY_DETAIL_KIND, cursor, BATCH) as { rowid: number; id: string; kind: string }[];
       for (const row of rows) {
         cursor = row.rowid;
         try {
+          if (row.kind === ACTIVITY_DETAIL_KIND) {
+            if (policy.autoCompress && !store.getRaw<{ gzip?: string }>(ACTIVITY_DETAIL_KIND, row.id)?.gzip) {
+              const activity = store.getRaw<StoredActivity>('activities', row.id);
+              const task = activity && store.get<Task>('tasks', activity.taskId);
+              if (activity?.detailStorage === 'separate' && task &&
+                  task.roomId === activity.roomId && task.botId === activity.botId &&
+                  !taskRetentionBlock(store, task) &&
+                  now - Date.parse(task.completedAt!) >= policy.compressAfterDays * DAY) {
+                const result = compressActivityDetail(store, row.id, new Date(now).toISOString());
+                if (result.changed) return schedule(500);
+              }
+            }
+            continue;
+          }
           const value = item(row.id, policy, now);
           const action = policy.autoDelete && value?.canDelete ? 'delete'
             : policy.autoCompress && value?.canCompress ? 'compress' : undefined;
