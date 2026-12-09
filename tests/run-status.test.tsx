@@ -494,7 +494,13 @@ test('resumed runs retain history while only the latest run can animate or stop'
   const current = document.querySelector('[data-run-message-id="new"]')!;
   assert.match(previous.textContent || '', /Previous run interrupted/);
   assert.equal(previous.querySelectorAll('.spin, .pulse').length, 0);
-  assert.equal(previous.querySelector('button'), null);
+  // Historical reasoning remains readable, but historical runs cannot issue
+  // task-control mutations. Compare primitive labels/counts rather than
+  // asking assert to inspect a React-owned DOM tree on failure.
+  const historicalButtons = [...previous.querySelectorAll('button')];
+  assert.deepEqual(historicalButtons.map((button) => button.textContent?.trim()), ['View full text']);
+  assert.equal(previous.querySelectorAll('.reasoning-open-button').length, 1);
+  assert.equal(previous.querySelectorAll('.run-status-line button').length, 0);
   assert.match(previous.querySelector('.run-step-status')?.textContent || '', /Interrupted/);
   assert.ok(current.querySelector('.reasoning-phase .spin'));
   const stop = [...current.querySelectorAll('button')].find(
