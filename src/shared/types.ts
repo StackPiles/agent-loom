@@ -211,10 +211,23 @@ export interface Message {
   /** The original notice quoted by an explicit owner reply. */
   notificationReply?: NotificationReplyContext;
   reasoning?: string;
+  /** Canonical marker: full display text lives in private ordered storage. */
+  reasoningStorage?: 'chunks';
+  /** Public projection only: length of the retained full text, not the preview. */
+  reasoningLength?: number;
   reasoningStatus?: 'streaming' | 'complete' | 'interrupted';
   reasoningTruncated?: boolean;
   attachments?: GeneratedImage[];
 }
+export interface ReasoningPage {
+  offset: number;
+  nextOffset: number;
+  totalLength: number;
+  text: string;
+  truncated: boolean;
+  hasMore: boolean;
+}
+
 export interface Task {
   id: string;
   roomId: string;
@@ -461,6 +474,7 @@ export interface ServerEvent {
     | 'state_patch'
     | 'message_delta'
     | 'message_reasoning_delta'
+    | 'message_reasoning_preview'
     | 'message_updated'
     | 'heartbeat';
   data:
