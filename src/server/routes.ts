@@ -1,4 +1,5 @@
 import { assertRoomWritable } from './room-state.js';
+import { readMessageReasoningPage, REASONING_PAGE_MAX_UNITS } from './reasoning-storage.js';
 import type { RoomDeletionService } from './room-deletion.js';
 import type { FastifyInstance } from 'fastify';
 import { mkdirSync } from 'node:fs';
@@ -106,6 +107,26 @@ function prepareRoomWorkspace(value: string): string {
 
 export function registerRoutes(app: FastifyInstance, context: RouteContext) {
   const { store, controller } = context;
+  app.get('/api/messages/:id/reasoning', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const { offset, limit } = z
+      .object({
+        offset: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+        limit: z.coerce.number().int().min(1).max(REASONING_PAGE_MAX_UNITS).default(REASONING_PAGE_MAX_UNITS),
+      })
+      .strict()
+      .parse(req.query);
+    reply.header('Cache-Control', 'no-store');
+    let page;
+    try {
+      page = readMessageReasoningPage(store, id, offset, limit);
+    } catch (error) {
+      if (error instanceof RangeError) problem(error.message, 400);
+      throw error;
+    }
+    if (!page) problem('No reasoning is available for this message.', 404);
+    return page;
+  });
   const activeTasks = () => store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status));
   app.get<{ Params: { id: string }; Querystring: { download?: string } }>(
     '/api/images/:id',
