@@ -230,7 +230,7 @@ export async function benchmarkHistory(count) {
     snapshot = applyEvent(snapshot, event);
     const clientReducer = timed(100, () => { snapshot = applyEvent(snapshot, event); });
     const serverAppend = timed(100, () => controller.appendReasoning(message.id, delta));
-    if (!store.get('messages', message.id).reasoning.endsWith(delta.repeat(100)))
+    if (!controller.getSnapshot().messages.find((item) => item.id === message.id)?.reasoning?.endsWith(delta.repeat(100)))
       throw new Error('Persisted reasoning mismatch.');
     return {
       format: 1, mode: 'application-history', node: process.version, platform: process.platform,
