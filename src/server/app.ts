@@ -467,7 +467,7 @@ export async function createApp(options: AppOptions) {
     });
     app.get('/api/state', async (req) => {
       const requested = req.headers['x-loom-protocol'] ?? (req.query as { protocol?: string }).protocol;
-      return requested === '4' ? controller.getBrowserSnapshot() : controller.getSnapshot(requested === '3');
+      return requested === '4' || requested === '5' ? controller.getBrowserSnapshot(requested === '5') : controller.getSnapshot(requested === '3');
     });
     app.get('/api/events', async (req, reply) => {
       reply.hijack();
@@ -479,7 +479,7 @@ export async function createApp(options: AppOptions) {
         'X-Content-Type-Options': 'nosniff',
       });
       const requested = (req.query as { protocol?: string }).protocol;
-      const protocol = requested === '4' ? 4 : requested === '3' ? 3 : requested === '2' ? 2 : 1;
+      const protocol = requested === '5' ? 5 : requested === '4' ? 4 : requested === '3' ? 3 : requested === '2' ? 2 : 1;
       eventStreams.add(reply.raw, () => authenticated(req.headers), protocol);
     });
     registerWorkspacePickerRoutes(app, options.folderPicker);

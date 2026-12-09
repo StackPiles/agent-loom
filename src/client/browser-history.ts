@@ -1,11 +1,28 @@
 import type { BrowserHistory, Message, RoomHistoryPage, Snapshot, SnapshotPatch } from '../shared/types';
 import { activeTaskStatuses } from './task-status';
+import { compareHistoryActivities, ROOM_ACTIVITY_WINDOW } from '../shared/run-activity';
 
 function compare(a: Message, b: Message): number {
   const x = a.historyPosition;
   const y = b.historyPosition;
   if (x && y) return x.createdAt < y.createdAt ? -1 : x.createdAt > y.createdAt ? 1 : x.rowid - y.rowid;
   return (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id);
+}
+
+function retainActivities(snapshot: Snapshot): Snapshot {
+  if (!snapshot.browserHistory?.scopedActivities) return snapshot;
+  const roomIds = new Set(snapshot.rooms.filter((room) => !room.deletion).map((room) => room.id));
+  const activeIds = new Set(snapshot.tasks.filter((task) => activeTaskStatuses.includes(task.status)).map((task) => task.id));
+  const count = new Map<string, number>();
+  const selected = [...snapshot.activities].sort(compareHistoryActivities).reverse().filter((activity) => {
+    if (!roomIds.has(activity.roomId)) return false;
+    const seen = count.get(activity.roomId) ?? 0;
+    count.set(activity.roomId, seen + 1);
+    return seen < ROOM_ACTIVITY_WINDOW || activeIds.has(activity.taskId);
+  }).reverse();
+  if (selected.length === snapshot.activities.length && selected.every((value, index) => value === snapshot.activities[index]))
+    return snapshot;
+  return { ...snapshot, activities: selected };
 }
 
 function retain(snapshot: Snapshot): Snapshot {
@@ -19,7 +36,7 @@ function retain(snapshot: Snapshot): Snapshot {
     const id = history.taskRuns[task.id]?.at(-1)?.id;
     if (id) ids.add(id);
   }
-  return { ...snapshot, messages: snapshot.messages.filter((message) => ids.has(message.id)).sort(compare) };
+  return retainActivities({ ...snapshot, messages: snapshot.messages.filter((message) => ids.has(message.id)).sort(compare) });
 }
 
 export function chronologicalRoomMessages(snapshot: Snapshot, roomId: string, records: Message[]): Message[] {
@@ -46,7 +63,7 @@ export function applyBrowserHistoryPatch(previous: Snapshot, next: Snapshot, pat
   const prior = previous.browserHistory;
   if (!prior) return next;
   const change = patch.browserHistory;
-  if (!change) return next;
+  if (!change) return prior.scopedActivities && (patch.collections.activities || patch.collections.tasks || patch.collections.rooms) ? retainActivities(next) : next;
   const rooms = Object.assign(Object.create(null), change.replace ? {} : prior.rooms);
   const taskRuns = Object.assign(Object.create(null), change.replace ? {} : prior.taskRuns);
   for (const [id, window] of Object.entries(change.rooms)) {
@@ -57,7 +74,7 @@ export function applyBrowserHistoryPatch(previous: Snapshot, next: Snapshot, pat
     if (refs === null) delete taskRuns[id];
     else taskRuns[id] = refs;
   }
-  const history: BrowserHistory = { rooms, taskRuns };
+  const history: BrowserHistory = { rooms, taskRuns, ...(prior.scopedActivities ? { scopedActivities: true } : {}) };
   const removed = new Set(patch.collections.messages?.removed ?? []);
   history.loaded = preserveLoaded(prior, history, removed);
   return retain({ ...next, browserHistory: history });

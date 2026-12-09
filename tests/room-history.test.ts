@@ -170,3 +170,75 @@ test('targeted model context preserves the legacy prompt projection and persiste
     finally { store.close(); rmSync(root, { recursive: true, force: true }); }
   }
 });
+
+
+test('scoped activity windows retain live work and retrieve exact historical runs through bounded pages', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loom-activity-window-'));
+  const store = new Store(root);
+  let controller: Controller | undefined;
+  try {
+    store.seed();
+    controller = new Controller(store);
+    const { readRunActivityPage } = await import('../src/server/activity-history.js');
+    const stamp = '2026-01-01T00:00:00.000Z';
+    const task: Task = {
+      id: 'past_task', roomId: 'room_lounge', botId: 'bot_aster', rootTaskId: 'past_task',
+      depth: 0, kind: 'chat', status: 'completed', prompt: 'request', output: 'answer',
+      createdAt: stamp, updatedAt: stamp, inputTokens: 0, outputTokens: 0,
+    };
+    const live: Task = { ...task, id: 'live_task', rootTaskId: 'live_task', status: 'running' };
+    store.put('tasks', task);
+    store.put('tasks', live);
+    const run = (id: string, createdAt: string) => store.put('messages', {
+      id, roomId: task.roomId, taskId: task.id, authorType: 'bot', authorId: task.botId,
+      status: 'complete', body: 'answer', createdAt,
+    } satisfies Message);
+    run('past_run', stamp);
+    run('next_run', '2026-01-02T00:00:00.000Z');
+    const activity = (id: string, taskId: string, messageId?: string, createdAt = stamp) => store.put('activities', {
+      id, roomId: task.roomId, botId: task.botId, taskId, messageId, title: id,
+      detail: 'evidence', kind: 'tool', status: 'success', createdAt,
+    });
+    activity('a_live', live.id);
+    for (let i = 0; i < 205; i++) activity('b_' + String(i).padStart(3, '0'), task.id, 'past_run');
+    activity('c_legacy_past', task.id);
+    activity('d_legacy_next', task.id, undefined, '2026-01-02T00:00:00.000Z');
+    activity('e_next', task.id, 'next_run');
+    for (let i = 0; i < 65; i++) activity('z_' + String(i).padStart(3, '0'), task.id, 'next_run');
+    store.db.exec("UPDATE objects SET created_at='2026-01-01T00:00:00.000Z' WHERE kind='activities'");
+    const initial = controller.getBrowserSnapshot();
+    assert.equal(initial.browserHistory?.scopedActivities, true);
+    assert.equal(initial.activities.length, 61);
+    assert.equal(initial.activities[0]?.id, 'a_live');
+    assert.ok(!initial.activities.some((item) => item.id === 'b_000'));
+    assert.equal(controller.getSnapshot().activities.length, 274);
+    assert.equal(controller.getBrowserSnapshot(false).activities.length, 274);
+    const first = readRunActivityPage(store, task.id, 'past_run');
+    const second = readRunActivityPage(store, task.id, 'past_run', first.nextBefore!);
+    const third = readRunActivityPage(store, task.id, 'past_run', second.nextBefore!);
+    assert.deepEqual([third.activities.length, second.activities.length, first.activities.length], [6, 100, 100]);
+    assert.equal(third.nextBefore, null);
+    assert.equal(third.activities[0]?.id, 'b_000');
+    assert.equal(first.activities.at(-1)?.id, 'c_legacy_past');
+    assert.equal(readRunActivityPage(store, task.id, 'next_run').activities.length, 67);
+    assert.throws(() => readRunActivityPage(store, task.id, 'past_run', 'e_next'), /cursor/i);
+    assert.throws(() => readRunActivityPage(store, live.id, 'past_run'), /not found/i);
+    assert.throws(() => readRunActivityPage(store, task.id, 'past_run', undefined, 101), /page size/i);
+
+    const changes = new SnapshotChanges();
+    const stop = store.observeChanges((change) => changes.record(change));
+    try {
+      activity('zz_new', task.id, 'next_run');
+      store.db.exec("UPDATE objects SET created_at='2026-01-03T00:00:00.000Z' WHERE id='zz_new'");
+    } finally { stop(); }
+    const patch = controller.projectBrowserStatePatch(changes.flush(store, initial.queue));
+    const next = applyEvent(initial, { id: 1, type: 'state_patch', data: patch })!;
+    assert.equal(next.activities.length, 61);
+    assert.equal(next.activities.at(-1)?.id, 'zz_new');
+    assert.ok(next.activities.some((item) => item.id === 'a_live'));
+    assert.equal(controller.getSnapshot().activities.length, 275);
+  } finally {
+    try { await controller?.shutdown(); }
+    finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+  }
+});

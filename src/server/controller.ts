@@ -61,6 +61,7 @@ import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-re
 import { SnapshotChanges } from './snapshot-patches.js';
 import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
 import { projectActivityPreview, type StoredActivity } from './activity-storage.js';
+import { readBrowserActivityWindow, projectScopedActivityPatch } from './activity-history.js';
 import {
   appendStoredReasoning,
   getStoredReasoningIndex,
@@ -282,7 +283,7 @@ export class Controller implements RuntimeHost {
     }
     return { bots: this.store.list<Bot>('bots'), tasks: [...tasks.values()], messages };
   }
-  getSnapshot(previewOnly = false, paged = false): Snapshot {
+  getSnapshot(previewOnly = false, paged = false, scopedActivities = paged): Snapshot {
     const s = this.store;
     const rooms = s.list<Room>('rooms');
     const tasks = s.list<Task>('tasks');
@@ -292,7 +293,7 @@ export class Controller implements RuntimeHost {
       settings: s.settings(),
       bots: s.list('bots'),
       rooms,
-      ...(history ? { browserHistory: history.browserHistory } : {}),
+      ...(history ? { browserHistory: { ...history.browserHistory, ...(scopedActivities ? { scopedActivities: true as const } : {}) } } : {}),
       messages: history ? history.messages : s.list<Message>('messages').map((message) => {
         const projected = projectMessageReasoning(s, message, previewOnly);
         return projected.attachments?.length
@@ -304,7 +305,7 @@ export class Controller implements RuntimeHost {
       }),
       tasks,
       taskInputs: listTaskInputs(s),
-      activities: paged ? s.listRaw<StoredActivity>('activities').map(projectActivityPreview) : s.list('activities'),
+      activities: paged ? (scopedActivities ? readBrowserActivityWindow(s, rooms, tasks) : s.listRaw<StoredActivity>('activities').map(projectActivityPreview)) : s.list('activities'),
       approvals: s.list('approvals'),
       skills: s.list<Skill>('skills').map(normalizeSkill),
       memories: s.list<Memory>('memories').map(normalizeMemory),
@@ -318,11 +319,12 @@ export class Controller implements RuntimeHost {
       queue: this.runtime?.queueState() ?? { active: 0, waiting: 0 },
     };
   }
-  getBrowserSnapshot(): Snapshot {
-    return this.getSnapshot(true, true);
+  getBrowserSnapshot(scopedActivities = true): Snapshot {
+    return this.getSnapshot(true, true, scopedActivities);
   }
-  projectBrowserStatePatch(patch: SnapshotPatch): SnapshotPatch {
+  projectBrowserStatePatch(patch: SnapshotPatch, scopedActivities = true): SnapshotPatch {
     const projected = projectBrowserHistoryPatch(this.store, patch);
+    if (scopedActivities) return projectScopedActivityPatch(this.store, projected);
     const activities = projected.collections.activities;
     if (!activities) return projected;
     return {

@@ -1,5 +1,7 @@
 import { readRoomHistoryPage, readHistoryMessage, ROOM_HISTORY_PAGE_SIZE } from './room-history.js';
 import { assertRoomWritable } from './room-state.js';
+import { readRunActivityPage } from './activity-history.js';
+import { RUN_ACTIVITY_PAGE_SIZE } from '../shared/run-activity.js';
 import { readMessageReasoningPage, REASONING_PAGE_MAX_UNITS } from './reasoning-storage.js';
 import type { TaskStorageService } from './task-storage.js';
 import type { RoomDeletionService } from './room-deletion.js';
@@ -125,6 +127,16 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
     if (!message) problem('Message not found in this room.', 404);
     reply.header('Cache-Control', 'no-store');
     return message;
+  });
+  app.get('/api/tasks/:id/activity-history', async (req, reply) => {
+    const { id } = z.object({ id: short }).parse(req.params);
+    const { messageId, before, limit } = z.object({
+      messageId: short.optional(),
+      before: short.optional(),
+      limit: z.coerce.number().int().min(1).max(RUN_ACTIVITY_PAGE_SIZE).default(RUN_ACTIVITY_PAGE_SIZE),
+    }).strict().parse(req.query);
+    reply.header('Cache-Control', 'no-store');
+    return readRunActivityPage(store, id, messageId, before, limit);
   });
   app.get('/api/activities/:id/detail', async (req, reply) => {
     const { id } = z.object({ id: short }).parse(req.params);

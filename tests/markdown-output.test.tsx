@@ -491,3 +491,56 @@ test('full reasoning reader opens independently, fetches saved pages, copies and
     if (root) { await act(async () => root!.unmount()); root = undefined; }
   }
 });
+
+
+test('historical run activity is fetched only on expansion and older pages are retained in order', async () => {
+  const data = fixture();
+  data.tasks[0] = { ...data.tasks[0], status: 'completed' };
+  data.messages[0] = { ...data.messages[0], status: 'complete', body: 'Completed answer' };
+  data.browserHistory = {
+    scopedActivities: true,
+    rooms: { room: { ids: ['message'], total: 1 } },
+    taskRuns: { task: [{ id: 'message', createdAt: stamp }] },
+  };
+  const requests: string[] = [];
+  const oldFetch = globalThis.fetch;
+  const activity = (id: string) => ({
+    id, taskId: 'task', roomId: 'room', botId: 'bot', messageId: 'message',
+    kind: 'tool', title: id, detail: 'saved ' + id, status: 'success', createdAt: stamp,
+  });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input), 'http://localhost:3210');
+    assert.equal(url.pathname, '/api/tasks/task/activity-history');
+    assert.equal(url.searchParams.get('messageId'), 'message');
+    const before = url.searchParams.get('before');
+    requests.push(before ?? '');
+    const value = before
+      ? { activities: [activity('earlier')], nextBefore: null }
+      : { activities: [activity('latest')], nextBefore: 'latest' };
+    return new Response(JSON.stringify({ taskId: 'task', roomId: 'room', messageId: 'message', ...value }), {
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  try {
+    await mount(data);
+    const log = element<HTMLDetailsElement>('[data-historical-activity-log]');
+    assert.equal(requests.length, 0);
+    await act(async () => {
+      log.open = true;
+      log.dispatchEvent(new Event('toggle'));
+    });
+    assert.deepEqual(requests, ['']);
+    assert.deepEqual([...log.querySelectorAll('[data-activity-id]')].map((item) => item.getAttribute('data-activity-id')), ['latest']);
+    await act(async () => element<HTMLButtonElement>('[data-older-activity-page]', log).click());
+    assert.deepEqual(requests, ['', 'latest']);
+    assert.deepEqual([...log.querySelectorAll('[data-activity-id]')].map((item) => item.getAttribute('data-activity-id')), ['earlier', 'latest']);
+    await act(async () => {
+      log.open = false;
+      log.dispatchEvent(new Event('toggle'));
+    });
+    assert.equal(log.querySelectorAll('[data-activity-id]').length, 0);
+  } finally {
+    if (root) { await act(async () => root!.unmount()); root = undefined; }
+    globalThis.fetch = oldFetch;
+  }
+});

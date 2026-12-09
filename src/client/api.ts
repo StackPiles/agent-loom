@@ -42,7 +42,7 @@ export async function api<T = unknown>(
     ...(signal ? { signal } : {}),
     headers: {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      ...(path === '/state' && method === 'GET' ? { 'X-Loom-Protocol': '4' } : {}),
+      ...(path === '/state' && method === 'GET' ? { 'X-Loom-Protocol': '5' } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -125,7 +125,7 @@ export function subscribe(
   onEvent: (event: ServerEvent) => void,
   onConnected: (connected: boolean) => void,
 ) {
-  const stream = new EventSource('/api/events?protocol=4', { withCredentials: true });
+  const stream = new EventSource('/api/events?protocol=5', { withCredentials: true });
   stream.onopen = () => onConnected(true);
   stream.onerror = () => onConnected(false);
   stream.onmessage = (event) => {

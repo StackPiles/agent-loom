@@ -240,13 +240,15 @@ export async function benchmarkHistory(count) {
     const browserBytes = Buffer.byteLength(browserEncoded);
     const browserDecode = timed(3, () => JSON.parse(browserEncoded));
     const browserMessageCount = browser.messages.length;
+    const browserActivityCount = browser.activities.length;
+    const browserCollectionBytes = Object.fromEntries(['messages', 'tasks', 'activities', 'approvals', 'browserHistory'].map((key) => [key, Buffer.byteLength(JSON.stringify(browser[key] ?? null))]));
     if (browserMessageCount > 1000) throw new Error('Browser history window exceeded its bound.');
     return {
       format: 1, mode: 'application-history', node: process.version, platform: process.platform,
       fixture: { historicalMessages: count, tasks: count / 2, activities: count, rooms: 10, liveMessages: 1 },
       seedMs, controllerStartupMs, snapshotBytes, snapshotRead, snapshotEncode, snapshotDecode,
       clientReducer, serverAppend, roomSelectionProxy,
-      browser: { messageCount: browserMessageCount, snapshotBytes: browserBytes, snapshotRead: browserRead, snapshotEncode: browserEncode, snapshotDecode: browserDecode },
+      browser: { messageCount: browserMessageCount, activityCount: browserActivityCount, collectionBytes: browserCollectionBytes, snapshotBytes: browserBytes, snapshotRead: browserRead, snapshotEncode: browserEncode, snapshotDecode: browserDecode },
       memory: { beforeController, afterSnapshot, final: memory() },
       note: 'Synthetic fixture; memory readings are instantaneous, not peak. Server append excludes SSE delivery. Room selection excludes React rendering and layout.',
     };

@@ -234,6 +234,8 @@ export interface RoomHistoryWindow {
 }
 
 export interface BrowserHistory {
+  /** Protocol 5: active-task logs and the latest room activity only. Older logs use the run history API. */
+  scopedActivities?: true;
   rooms: Record<string, RoomHistoryWindow>;
   /** Compact output identities preserve run attribution even outside the loaded pages. */
   taskRuns: Record<string, HistoryRunRef[]>;
@@ -253,6 +255,14 @@ export interface RoomHistoryPage {
   hasMore: boolean;
   nextBefore: string | null;
 }
+export interface RunActivityPage {
+  taskId: string;
+  roomId: string;
+  messageId?: string;
+  activities: Activity[];
+  nextBefore: string | null;
+}
+
 export interface ReasoningPage {
   offset: number;
   nextOffset: number;
@@ -323,6 +333,8 @@ export interface Activity {
   detail: string;
   /** Present only when the browser received a bounded tool-detail preview. */
   detailLength?: number;
+  /** Public history projection only: stable SQLite ordering, independent of the record clock. */
+  historyStoredAt?: string;
   status: 'running' | 'success' | 'error' | 'pending';
   createdAt: string;
 }

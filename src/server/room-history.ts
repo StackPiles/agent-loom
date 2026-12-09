@@ -105,7 +105,7 @@ function allRunRefs(store: Store): Record<string, HistoryRunRef[]> {
   return result;
 }
 
-function taskRunRefs(store: Store, taskId: string): HistoryRunRef[] {
+export function taskRunRefs(store: Store, taskId: string): HistoryRunRef[] {
   const rows = store.db.prepare(
     "SELECT id,json_extract(data,'$.taskId') AS taskId,json_extract(data,'$.createdAt') AS createdAt FROM objects WHERE kind='messages' AND json_extract(data,'$.taskId')=? AND " + OUTPUT_PREDICATE + " ORDER BY created_at,rowid",
   ).all(taskId) as RunRow[];

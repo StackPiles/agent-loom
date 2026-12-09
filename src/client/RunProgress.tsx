@@ -15,7 +15,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { Activity, Message, HistoryRunRef } from '../shared/types';
+import type { Activity, Message, RunActivityPage } from '../shared/types';
+import { activityBelongsToRun, runOwnsEvent, RUN_ACTIVITY_PAGE_SIZE } from '../shared/run-activity';
+import { api } from './api';
 import { canAcceptTaskInput } from '../shared/task-inputs';
 import { isTaskOutputMessage } from '../shared/message-context.js';
 import { activeStatuses, dateLabel, useApp, type Locale } from './context';
@@ -36,13 +38,6 @@ import {
   type TaskDiagnostic,
 } from './task-diagnostics';
 
-function runOwnsEvent(message: Message | undefined, eventTime: string, siblings: HistoryRunRef[]) {
-  if (!message) return siblings.length === 0;
-  if (siblings.length <= 1) return true;
-  // Legacy events have no messageId. Attribute them to one run, never every resume.
-  const owner = siblings.filter((item) => typeof item.createdAt === 'string' && item.createdAt <= eventTime).at(-1) || siblings[0];
-  return owner.id === message.id;
-}
 
 export function RunProgress({
   taskId,
@@ -63,12 +58,9 @@ export function RunProgress({
     ? (history ? history.messages.byId.get(message.id) : data.messages.find((item) => item.id === message.id)) || message
     : undefined;
   const activities = (history ? history.activities.byTask.get(taskId) ?? [] : data.activities.filter((item) => item.taskId === taskId)).filter(
-    (item) =>
-      (item.messageId
-        ? item.messageId === message?.id
-        : runOwnsEvent(message, item.createdAt, siblings)),
+    (item) => activityBelongsToRun(item, message?.id, siblings),
   );
-  const approvals = (history ? history.approvals.byTask.get(taskId) ?? [] : data.approvals.filter((item) => item.taskId === taskId)).filter((item) => runOwnsEvent(message, item.createdAt, siblings));
+  const approvals = (history ? history.approvals.byTask.get(taskId) ?? [] : data.approvals.filter((item) => item.taskId === taskId)).filter((item) => runOwnsEvent(message?.id, item.createdAt, siblings));
   const pending = approvals.filter((item) => item.status === 'pending');
   const decided = approvals.filter((item) => item.status !== 'pending');
   const running = !!task && currentRun && activeStatuses.includes(task.status);
@@ -216,7 +208,21 @@ export function RunProgress({
       {currentMessage && (currentMessage.reasoning || currentMessage.reasoningLength || currentMessage.reasoningTruncated) ? (
         <Reasoning key={currentMessage.id} message={currentMessage} locale={locale} phase={reasoningPhase} />
       ) : null}
-      {activities.length > 0 && (
+      {data.browserHistory?.scopedActivities && task && !running ? (
+        <HistoricalRunLog
+          key={taskId + ':' + (message?.id ?? '')}
+          taskId={taskId}
+          roomId={task.roomId}
+          messageId={message?.id}
+          latest={latest}
+          expanded={expanded}
+          onExpanded={setExpanded}
+          connected={connected !== false}
+          locale={locale}
+          diagnosticVersion={data.version}
+          runState={resumable || currentMessage?.status === 'error' ? 'interrupted' : 'finished'}
+        />
+      ) : activities.length > 0 && (
         <details
           className="run-steps"
           open={expanded}
@@ -285,6 +291,99 @@ export function RunProgress({
         </div>
       )}
     </section>
+  );
+}
+
+/** Historical pages live only inside their opened run card. */
+function HistoricalRunLog({
+  taskId, roomId, messageId, latest, expanded, onExpanded, connected, locale,
+  diagnosticVersion, runState,
+}: {
+  taskId: string; roomId: string; messageId?: string; latest?: Activity;
+  expanded: boolean; onExpanded: (value: boolean) => void; connected: boolean; locale: Locale;
+  diagnosticVersion: string; runState: 'interrupted' | 'finished';
+}) {
+  const t = (ja: string, en: string) => locale === 'ja' ? ja : en;
+  const [page, setPage] = useState<RunActivityPage>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const request = useRef<AbortController | undefined>(undefined);
+
+  async function read(before: string | null, controller: AbortController) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const query = new URLSearchParams();
+      if (messageId !== undefined) query.set('messageId', messageId);
+      if (before) query.set('before', before);
+      const value = await api<RunActivityPage>(
+        '/tasks/' + encodeURIComponent(taskId) + '/activity-history?' + query.toString(),
+        'GET', undefined, controller.signal,
+      );
+      if (controller.signal.aborted || request.current !== controller) return;
+      if (value.taskId !== taskId || value.roomId !== roomId || value.messageId !== messageId ||
+          !Array.isArray(value.activities) || value.activities.length > RUN_ACTIVITY_PAGE_SIZE ||
+          value.activities.some((activity) => activity.taskId !== taskId || activity.roomId !== roomId ||
+            (activity.messageId && activity.messageId !== messageId)) ||
+          (value.nextBefore !== null && (!value.activities.length || value.nextBefore !== value.activities[0]!.id || value.nextBefore === before)))
+        throw new Error('Invalid activity history page.');
+      setPage((previous) => {
+        if (!before || !previous || previous.nextBefore !== before) return value;
+        const known = new Set(previous.activities.map((item) => item.id));
+        return { ...value, activities: [...value.activities.filter((item) => !known.has(item.id)), ...previous.activities] };
+      });
+    } catch {
+      if (!controller.signal.aborted && request.current === controller) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted && request.current === controller) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    request.current?.abort();
+    request.current = undefined;
+    setPage(undefined);
+    setFailed(false);
+    setBusy(false);
+    if (!expanded || !connected) return;
+    const controller = new AbortController();
+    request.current = controller;
+    void read(null, controller);
+    return () => {
+      controller.abort();
+      if (request.current === controller) request.current = undefined;
+    };
+  }, [taskId, roomId, messageId, expanded, connected, retry]);
+
+  return (
+    <details className="run-steps" open={expanded}
+      onToggle={(event) => onExpanded(event.currentTarget.open)} data-historical-activity-log="">
+      <summary>
+        <ChevronDown size={14} />
+        <strong>{t('作業ログ', 'Work log')}{page && !page.nextBefore ? ' ' + page.activities.length : ''}</strong>
+        {!expanded && latest && <span className="run-latest-step">{activityTitle(latest, locale)}</span>}
+      </summary>
+      {expanded && <>
+        {!connected ? <p role="status">{t('再接続を待っています。', 'Waiting to reconnect.')}</p> :
+          failed ? <Button type="button" variant="ghost" onClick={() => setRetry((value) => value + 1)}>{t('読み込み失敗・再試行', 'Could not load log. Retry')}</Button> :
+          busy ? <p role="status">{t('作業ログを読み込み中', 'Loading work log…')}</p> : null}
+        {page && <>
+          {page.nextBefore && <Button type="button" variant="ghost" data-older-activity-page=""
+            disabled={busy || !connected || failed}
+            onClick={() => { if (request.current && page.nextBefore) void read(page.nextBefore, request.current); }}>
+            {t('以前の作業ログ', 'Load earlier steps')}
+          </Button>}
+          {!page.activities.length && !busy && <p>{t('保存済みの作業ログはありません。', 'No saved work log.')}</p>}
+          <ol>
+            {page.activities.map((item) => <li key={item.id}>
+              <ActivityStep activity={item} locale={locale} diagnosticVersion={diagnosticVersion}
+                owningMessageId={messageId} runState={runState} />
+            </li>)}
+          </ol>
+        </>}
+      </>}
+    </details>
   );
 }
 
