@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { Message } from '../src/shared/types.js';
+import { Store } from '../src/server/store.js';
+import {
+  appendStoredReasoning,
+  getStoredReasoningIndex,
+  migrateMessageReasoning,
+  readStoredReasoningPage,
+  REASONING_CHUNK_KIND,
+  REASONING_CHUNK_UNITS,
+  REASONING_INDEX_KIND,
+  REASONING_MAX_UNITS,
+  REASONING_PAGE_MAX_UNITS,
+  REASONING_PREVIEW_UNITS,
+} from '../src/server/reasoning-storage.js';
+
+function fixture(store: Store, id = 'msg_reasoning', extra: Partial<Message> = {}): Message {
+  return store.put<Message>('messages', {
+    id,
+    roomId: 'room_lounge',
+    taskId: 'task_reasoning',
+    authorId: 'bot_aster',
+    authorType: 'bot',
+    body: 'The answer is retained independently.',
+    status: 'complete',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    reasoningStatus: 'complete',
+    ...extra,
+  });
+}
+
+function withStore(action: (store: Store) => void) {
+  const root = mkdtempSync(join(tmpdir(), 'loom-reasoning-storage-'));
+  const store = new Store(root);
+  try {
+    store.seed();
+    action(store);
+  } finally {
+    try {
+      store.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
+function readAll(store: Store, messageId: string): string {
+  const parts: string[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = readStoredReasoningPage(store, messageId, offset, 3000);
+    assert.ok(page);
+    assert.equal(page.offset, offset);
+    parts.push(page.text);
+    if (!page.hasMore) return parts.join('');
+    assert.ok(page.nextOffset > offset);
+    offset = page.nextOffset;
+  }
+}
+
+test('legacy migration keeps exact text including unicode across chunk boundaries and truncation', () =>
+  withStore((store) => {
+    const original = 'あ'.repeat(REASONING_CHUNK_UNITS - 1) + '😀' + '日本語\\n'.repeat(8000);
+    const message = fixture(store, 'msg_legacy', { reasoning: original, reasoningTruncated: true });
+    const index = migrateMessageReasoning(store, message.id);
+    assert.ok(index);
+    assert.equal(index.length, original.length);
+    assert.equal(index.truncated, true);
+    assert.ok(index.preview.length <= REASONING_PREVIEW_UNITS);
+    assert.ok(original.endsWith(index.preview));
+    assert.equal(readAll(store, message.id), original);
+    const stored = store.get<Message>('messages', message.id)!;
+    const { reasoning: _retired, ...expected } = message;
+    assert.deepEqual(stored, expected);
+    assert.equal(JSON.stringify(stored).includes('reasoning":"'), false);
+    assert.deepEqual(migrateMessageReasoning(store, message.id), index);
+    assert.deepEqual(appendStoredReasoning(store, message.id, 'new text after a gap'), index);
+    assert.equal(readAll(store, message.id), original);
+  }));
+
+test('new streaming writes affect bounded chunks, not the canonical message record', () =>
+  withStore((store) => {
+    const message = fixture(store, 'msg_live', { status: 'streaming', reasoningStatus: 'streaming' });
+    const before = JSON.stringify(store.get('messages', message.id));
+    const first = 'x'.repeat(REASONING_CHUNK_UNITS - 1) + '\uD83D';
+    const second = '\uDE00' + 'あ'.repeat(REASONING_CHUNK_UNITS + 5);
+    const firstIndex = appendStoredReasoning(store, message.id, first);
+    assert.ok(firstIndex);
+    assert.equal(firstIndex.length, first.length);
+    assert.equal(firstIndex.truncated, false);
+    const firstChunk = store.list<{ id: string; text: string }>(REASONING_CHUNK_KIND)[0]!;
+    const changes: string[] = [];
+    const stop = store.observeChanges(({ kind, id }) => changes.push(kind + ':' + id));
+    try {
+      const index = appendStoredReasoning(store, message.id, second);
+      assert.equal(index?.length, first.length + second.length);
+      assert.equal(readAll(store, message.id), first + second);
+      assert.equal(JSON.stringify(store.get('messages', message.id)), before);
+      assert.ok(!changes.includes('messages:' + message.id));
+      assert.ok(!changes.includes(REASONING_CHUNK_KIND + ':' + firstChunk.id));
+      assert.ok(index?.preview.endsWith(second.slice(-REASONING_PREVIEW_UNITS)));
+    } finally {
+      stop();
+    }
+    assert.equal(readStoredReasoningPage(store, message.id, 0, 1)?.text, 'x');
+    assert.equal(readStoredReasoningPage(store, message.id, first.length - 1, 2)?.text, '😀');
+    assert.equal(readStoredReasoningPage(store, message.id, first.length + second.length)?.hasMore, false);
+    assert.throws(() => readStoredReasoningPage(store, message.id, -1), RangeError);
+    assert.throws(() => readStoredReasoningPage(store, message.id, 0, REASONING_PAGE_MAX_UNITS + 1), RangeError);
+  }));
+
+test('migration rollback preserves the only original when a later chunk is inconsistent', () =>
+  withStore((store) => {
+    const message = fixture(store, 'msg_conflict', { reasoning: 'a'.repeat(REASONING_CHUNK_UNITS * 2) });
+    const other = fixture(store, 'msg_other');
+    appendStoredReasoning(store, other.id, 'b'.repeat(REASONING_CHUNK_UNITS * 2));
+    const secondChunk = store.list<{ id: string; ordinal: number }>(REASONING_CHUNK_KIND).find((chunk) => chunk.ordinal === 1)!;
+    // Force a storage failure after the first chunk write and before migration commits.
+    store.db.exec("CREATE TEMP TRIGGER reasoning_test_failure BEFORE INSERT ON objects WHEN NEW.kind='reasoningChunks' AND json_extract(NEW.data,'$.ordinal')=1 BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+    assert.throws(() => migrateMessageReasoning(store, message.id));
+    assert.deepEqual(store.get('messages', message.id), message);
+    assert.equal(store.get(REASONING_INDEX_KIND, message.id), undefined);
+    assert.equal(store.list(REASONING_CHUNK_KIND).length, 2);
+    assert.ok(store.get(REASONING_CHUNK_KIND, secondChunk.id));
+    assert.equal(readAll(store, other.id), 'b'.repeat(REASONING_CHUNK_UNITS * 2));
+    store.db.exec('DROP TRIGGER reasoning_test_failure;');
+    assert.ok(migrateMessageReasoning(store, message.id));
+    assert.equal(readAll(store, message.id), message.reasoning);
+  }));
+
+test('the storage safety cap is explicit and does not create a split surrogate at truncation', () =>
+  withStore((store) => {
+    const message = fixture(store, 'msg_limit');
+    const almost = 'a'.repeat(REASONING_MAX_UNITS - 1);
+    appendStoredReasoning(store, message.id, almost);
+    const index = appendStoredReasoning(store, message.id, '😀extra');
+    assert.ok(index);
+    assert.equal(index.length, almost.length);
+    assert.equal(index.truncated, true);
+    assert.equal(readStoredReasoningPage(store, message.id, almost.length - 3)?.text, 'aaa');
+    assert.deepEqual(appendStoredReasoning(store, message.id, 'ignored'), index);
+    assert.equal(getStoredReasoningIndex(store, message.id)?.truncated, true);
+    assert.ok(store.list(REASONING_CHUNK_KIND).length <= REASONING_MAX_UNITS / REASONING_CHUNK_UNITS);
+  }));
+
+test('missing or damaged chunks and scope mismatches fail explicitly; unrelated messages stay isolated', () =>
+  withStore((store) => {
+    const first = fixture(store, 'msg_first');
+    const second = fixture(store, 'msg_second', { roomId: 'room_other' });
+    appendStoredReasoning(store, first.id, 'first');
+    appendStoredReasoning(store, second.id, 'second');
+    const chunk = store.list<{ id: string; messageId: string }>(REASONING_CHUNK_KIND).find((row) => row.messageId === first.id)!;
+    store.patch<{ id: string; text: string }>(REASONING_CHUNK_KIND, chunk.id, { text: 'wrong' });
+    assert.throws(() => readStoredReasoningPage(store, first.id, 0), /damaged/);
+    assert.throws(() => appendStoredReasoning(store, first.id, 'more'), /damaged/);
+    assert.equal(readAll(store, second.id), 'second');
+    store.remove(REASONING_CHUNK_KIND, chunk.id);
+    assert.throws(() => readStoredReasoningPage(store, first.id, 0), /damaged/);
+    store.patch<{ id: string; roomId: string }>(REASONING_INDEX_KIND, second.id, { roomId: first.roomId });
+    assert.throws(() => getStoredReasoningIndex(store, second.id), /damaged/);
+  }));
