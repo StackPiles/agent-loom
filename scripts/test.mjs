@@ -160,8 +160,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   console.log('Running ' + files.length + '/' + selection.total + ' test files (' +
     (selection.hostSpecific ? 'host coverage' : 'full suite') +
     ', shard ' + selection.shard + '/' + selection.shardCount + ').');
+  // Scope only the test child; full runs explicitly reset an inherited
+  // desktop profile so the full Linux matrix cannot accidentally skip cases.
   const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...files], {
     stdio: 'inherit',
+    env: { ...process.env, LOOM_TEST_COVERAGE: selection.hostSpecific ? 'desktop' : 'full' },
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

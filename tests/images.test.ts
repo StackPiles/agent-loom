@@ -1,4 +1,5 @@
 import test, { type TestContext } from 'node:test';
+import { fullBehaviorTest } from './fixtures/test-coverage.js';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -239,7 +240,7 @@ test('completed image receipts retain cleaned-up history without promising pixel
   assert.equal(f.store.get<Message>('messages', resumed.id)!.attachments!.length, 1);
 });
 
-test('per-call image sampling survives preparation and overrides the saved count on the wire', async (t) => {
+fullBehaviorTest('per-call image sampling survives preparation and overrides the saved count on the wire', async (t) => {
   const requests: Array<Record<string, unknown>> = [];
   const base = await server(t, async (req, res) => {
     requests.push(await jsonBody(req));
@@ -269,7 +270,7 @@ test('per-call image sampling survives preparation and overrides the saved count
 });
 
 for (const stepsParameter of IMAGE_STEP_PARAMETERS) {
-  test(`image sampling uses only the selected ${stepsParameter} format and keeps the original prompt`, async (t) => {
+  fullBehaviorTest(`image sampling uses only the selected ${stepsParameter} format and keeps the original prompt`, async (t) => {
     const requests: Array<Record<string, unknown>> = [];
     const base = await server(t, async (req, res) => {
       requests.push(await jsonBody(req));
@@ -313,7 +314,7 @@ for (const stepsParameter of IMAGE_STEP_PARAMETERS) {
     assert.equal(requests.length, 1, 'an exact completed step request is restored on resume');
   });
 
-  test(`per-call image steps override saved and server-default counts using only ${stepsParameter}`, async (t) => {
+  fullBehaviorTest(`per-call image steps override saved and server-default counts using only ${stepsParameter}`, async (t) => {
     const requests: Array<Record<string, unknown>> = [];
     const base = await server(t, async (req, res) => {
       requests.push(await jsonBody(req));
@@ -363,7 +364,7 @@ for (const stepsParameter of IMAGE_STEP_PARAMETERS) {
   });
 }
 
-test('image receipts identify effective step counts while omission retains saved and legacy defaults', async (t) => {
+fullBehaviorTest('image receipts identify effective step counts while omission retains saved and legacy defaults', async (t) => {
   const requests: Array<Record<string, unknown>> = [];
   const base = await server(t, async (req, res) => {
     requests.push(await jsonBody(req));
@@ -416,7 +417,7 @@ test('image receipts identify effective step counts while omission retains saved
   assert.equal(f.store.list<OperationRecord>('operations').length, 3);
 });
 
-test('invalid per-call image steps reject before approval, journaling or direct HTTP dispatch', async (t) => {
+fullBehaviorTest('invalid per-call image steps reject before approval, journaling or direct HTTP dispatch', async (t) => {
   let requests = 0;
   const base = await server(t, (_req, res) => {
     requests++;
@@ -483,7 +484,7 @@ test('invalid per-call image steps reject before approval, journaling or direct 
   assert.equal(f.store.settings().images!.steps, 40);
 });
 
-test('image journal identity distinguishes step counts and formats but ignores unused default formats', async (t) => {
+fullBehaviorTest('image journal identity distinguishes step counts and formats but ignores unused default formats', async (t) => {
   const requests: Array<Record<string, unknown>> = [];
   const base = await server(t, async (req, res) => {
     requests.push(await jsonBody(req));
@@ -523,7 +524,7 @@ test('image journal identity distinguishes step counts and formats but ignores u
   assert.equal(new Set(operations.map((operation) => operation.key)).size, 4);
 });
 
-test('explicit image sampling rejects conflicting prompt tags and invalid settings before review or dispatch', async (t) => {
+fullBehaviorTest('explicit image sampling rejects conflicting prompt tags and invalid settings before review or dispatch', async (t) => {
   let requests = 0;
   const base = await server(t, (_req, res) => {
     requests++;
@@ -569,7 +570,7 @@ test('explicit image sampling rejects conflicting prompt tags and invalid settin
   assert.equal(f.store.list<OperationRecord>('operations').length, 0);
 });
 
-test('server-default image sampling sends an existing prompt extension unchanged', async (t) => {
+fullBehaviorTest('server-default image sampling sends an existing prompt extension unchanged', async (t) => {
   const requests: Array<Record<string, unknown>> = [];
   const base = await server(t, async (req, res) => {
     requests.push(await jsonBody(req));
@@ -582,7 +583,7 @@ test('server-default image sampling sends an existing prompt extension unchanged
   assert.deepEqual(requests, [{ model: 'local-image-fixture', prompt, n: 1, size: '2048x2048' }]);
 });
 
-test('a rejected sampling extension is not retried under a different format', async (t) => {
+fullBehaviorTest('a rejected sampling extension is not retried under a different format', async (t) => {
   const requests: Array<Record<string, unknown>> = [];
   const base = await server(t, async (req, res) => {
     requests.push(await jsonBody(req));
@@ -635,7 +636,7 @@ test('automatic network policy asks for exact image prompt and model; denial mak
   assert.equal(f.store.get<Message>('messages', run.message.id)?.attachments, undefined);
 });
 
-test('image permission inherits legacy policy and network deny remains a ceiling for every image choice', async (t) => {
+fullBehaviorTest('image permission inherits legacy policy and network deny remains a ceiling for every image choice', async (t) => {
   const f = await fixture(t, 'http://images.example.test');
   const settings = f.store.settings();
   for (const network of ['allow', 'auto', 'ask', 'deny'] satisfies Permission[]) {
@@ -663,7 +664,7 @@ test('image permission inherits legacy policy and network deny remains a ceiling
   }
 });
 
-test('explicit image allow applies live without approving other network tools, and completed images still replay exactly', async (t) => {
+fullBehaviorTest('explicit image allow applies live without approving other network tools, and completed images still replay exactly', async (t) => {
   let requests = 0;
   const base = await server(t, (_req, res) => {
     requests++;
@@ -706,7 +707,7 @@ test('explicit image allow applies live without approving other network tools, a
   assert.equal(requests, 1, 'permission changes never repeat an already completed operation');
 });
 
-test('explicit image ask and deny override network allow, while network deny blocks explicit image allow', async (t) => {
+fullBehaviorTest('explicit image ask and deny override network allow, while network deny blocks explicit image allow', async (t) => {
   let requests = 0;
   const base = await server(t, (_req, res) => {
     requests++;
@@ -751,7 +752,7 @@ test('explicit image ask and deny override network allow, while network deny blo
   assert.equal(f.store.list<Approval>('approvals').length, 1);
 });
 
-test('queued bot images recheck a newly stricter image permission before making a request', async (t) => {
+fullBehaviorTest('queued bot images recheck a newly stricter image permission before making a request', async (t) => {
   let requests = 0;
   const base = await server(t, (_req, res) => {
     requests++;
@@ -858,7 +859,7 @@ test('pausing a queued bot image releases both capacities and resuming never int
   assert.deepEqual(gate.state, { active: 0, waiting: 0 });
 });
 
-test(
+fullBehaviorTest(
   'rescheduling an image releases its image slot before parking the task worker',
   { timeout: 15_000 },
   async (t) => {
@@ -1294,7 +1295,7 @@ test(
   },
 );
 
-test(
+fullBehaviorTest(
   'image semaphore waiters lend saturated workers without cancelling issued image generation',
   { timeout: 40_000 },
   async (t) => {

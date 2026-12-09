@@ -1,4 +1,5 @@
 import test, { type TestContext } from 'node:test';
+import { fullBehaviorTest } from './fixtures/test-coverage.js';
 import assert from 'node:assert/strict';
 import {
   copyFile,
@@ -1375,7 +1376,7 @@ test('import makes archived active tasks visible without changing execution reco
   }
 });
 
-test('task history timestamps reject malformed archives while legacy omission remains valid', async (t) => {
+fullBehaviorTest('task history timestamps reject malformed archives while legacy omission remains valid', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -1414,7 +1415,7 @@ test('task history timestamps reject malformed archives while legacy omission re
   }
 });
 
-test('task history metadata rejects invalid enums and non-boolean visibility without coercion', async (t) => {
+fullBehaviorTest('task history metadata rejects invalid enums and non-boolean visibility without coercion', async (t) => {
   const f = await fixture(t);
   for (const patch of [
     { archiveReason: 'work_paused' },
@@ -1505,7 +1506,7 @@ test('completion provenance and full deferred work survive transfer and snapshot
   }
 });
 
-test('archive database inspection rejects malformed stop provenance and conflicting owner or work identities', async (t) => {
+fullBehaviorTest('archive database inspection rejects malformed stop provenance and conflicting owner or work identities', async (t) => {
   const f = await fixture(t);
   const { stopContext } = addCompletionFixture(f);
   for (const stop of [
@@ -1531,7 +1532,7 @@ test('archive database inspection rejects malformed stop provenance and conflict
   }
 });
 
-test('archive database inspection rejects malformed completion reviews, cross-work references and dispatch markers', async (t) => {
+fullBehaviorTest('archive database inspection rejects malformed completion reviews, cross-work references and dispatch markers', async (t) => {
   const f = await fixture(t);
   const { review } = addCompletionFixture(f);
   for (const invalid of [
@@ -1570,7 +1571,7 @@ test('archive database inspection rejects malformed completion reviews, cross-wo
   }
 });
 
-test('archive database inspection validates deferred backlog contents and their original work scope', async (t) => {
+fullBehaviorTest('archive database inspection validates deferred backlog contents and their original work scope', async (t) => {
   const f = await fixture(t);
   const { deferred } = addCompletionFixture(f);
   for (const patch of [
@@ -1716,7 +1717,7 @@ test('archive limits reject oversized manifests, expanded sizes, file counts and
   assert.doesNotThrow(() => validateDataTransferPassword('ä'.repeat(512)));
 });
 
-test('import rejects malformed service assignments and scopes while retaining inert legacy references and credentials', async (t) => {
+fullBehaviorTest('import rejects malformed service assignments and scopes while retaining inert legacy references and credentials', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -1775,7 +1776,7 @@ test('import rejects malformed service assignments and scopes while retaining in
   }
 });
 
-test('archive database inspection refuses invalid bot browser bindings and browser pool limits', async (t) => {
+fullBehaviorTest('archive database inspection refuses invalid bot browser bindings and browser pool limits', async (t) => {
   const f = await fixture(t);
   for (const invalid of [
     { kind: 'bots', id: 'bot_nova', browser: { mode: 'remote' } },
@@ -1807,7 +1808,7 @@ test('archive database inspection refuses invalid bot browser bindings and brows
   }
 });
 
-test('import validates Chrome upload budgets and preserves legacy omissions', async (t) => {
+fullBehaviorTest('import validates Chrome upload budgets and preserves legacy omissions', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -1857,7 +1858,7 @@ test('import validates Chrome upload budgets and preserves legacy omissions', as
   }
 });
 
-test('archive database inspection rejects malformed autonomous policies, checkpoints and schedules before replacement', async (t) => {
+fullBehaviorTest('archive database inspection rejects malformed autonomous policies, checkpoints and schedules before replacement', async (t) => {
   const f = await fixture(t);
   for (const invalid of [
     {
@@ -1894,7 +1895,7 @@ test('archive database inspection rejects malformed autonomous policies, checkpo
   }
 });
 
-test('import validates pending checks and accepts legacy omission while retaining uncertainty and paused work', async (t) => {
+fullBehaviorTest('import validates pending checks and accepts legacy omission while retaining uncertainty and paused work', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -1942,7 +1943,7 @@ test('import validates pending checks and accepts legacy omission while retainin
   }
 });
 
-test('archive database inspection rejects forged priority allowances and malformed grant references', async (t) => {
+fullBehaviorTest('archive database inspection rejects forged priority allowances and malformed grant references', async (t) => {
   const f = await fixture(t);
   for (const scheduling of [
     { grant: { ...SCHEDULING_GRANT, remainingRequests: 4 } },
@@ -1963,7 +1964,7 @@ test('archive database inspection rejects forged priority allowances and malform
   }
 });
 
-test('archive database inspection refuses invalid model timeout budgets and image-input flags', async (t) => {
+fullBehaviorTest('archive database inspection refuses invalid model timeout budgets and image-input flags', async (t) => {
   const f = await fixture(t);
   for (const invalid of [
     { responseTimeoutSeconds: 0 },
@@ -1981,7 +1982,7 @@ test('archive database inspection refuses invalid model timeout budgets and imag
   }
 });
 
-test('archive database inspection refuses invalid image permissions without coercing them to allowed values', async (t) => {
+fullBehaviorTest('archive database inspection refuses invalid image permissions without coercing them to allowed values', async (t) => {
   const f = await fixture(t);
   for (const permission of ['auto', 'invalid', null, ['allow']]) {
     await rejectedDatabaseChange(f, /image permission settings/, (db) => {
@@ -1994,7 +1995,7 @@ test('archive database inspection refuses invalid image permissions without coer
   }
 });
 
-test('import validates image byte limits and accepts legacy omission', async (t) => {
+fullBehaviorTest('import validates image byte limits and accepts legacy omission', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -2035,7 +2036,7 @@ test('import validates image byte limits and accepts legacy omission', async (t)
   }
 });
 
-test('import validates explicit image timeout budgets while allowing legacy omission', async (t) => {
+fullBehaviorTest('import validates explicit image timeout budgets while allowing legacy omission', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -2071,7 +2072,7 @@ test('import validates explicit image timeout budgets while allowing legacy omis
   }
 });
 
-test('import validates image step counts and transport choices while preserving server-default and legacy settings', async (t) => {
+fullBehaviorTest('import validates image step counts and transport choices while preserving server-default and legacy settings', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -2116,7 +2117,7 @@ test('import validates image step counts and transport choices while preserving 
   }
 });
 
-test('archive database inspection rejects malformed chat image identities and editing provenance', async (t) => {
+fullBehaviorTest('archive database inspection rejects malformed chat image identities and editing provenance', async (t) => {
   const f = await fixture(t);
   const cases = [
     { kind: 'tasks', id: 'task_reply_fixture', patch: { inputImageIds: ['../outside.png'] } },
@@ -2205,7 +2206,7 @@ test('image retention choices and expiry markers survive transfer with a fresh i
   });
 });
 
-test('import rejects malformed image retention dates, hashes and unsafe cleanup settings', async (t) => {
+fullBehaviorTest('import rejects malformed image retention dates, hashes and unsafe cleanup settings', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -2251,7 +2252,7 @@ test('import rejects malformed image retention dates, hashes and unsafe cleanup 
   }
 });
 
-test('import rejects broken task-input receipts, owner-message links and superseded approval metadata', async (t) => {
+fullBehaviorTest('import rejects broken task-input receipts, owner-message links and superseded approval metadata', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const baseline = await decodeArchive(f.archive);
@@ -2302,7 +2303,7 @@ test('import rejects broken task-input receipts, owner-message links and superse
   }
 });
 
-test('import rejects a task-input queue above the pending bound without discarding its entries', async (t) => {
+fullBehaviorTest('import rejects a task-input queue above the pending bound without discarding its entries', async (t) => {
   const f = await fixture(t);
   await exportFixture(f);
   const capsule = await decodeArchive(f.archive);
@@ -2335,7 +2336,7 @@ test('import rejects a task-input queue above the pending bound without discardi
   await rejectedImport(f, filename, /invalid additional-instruction ordering or limits/);
 });
 
-test('archive database inspection refuses ambiguous or invalid user-directed message metadata', async (t) => {
+fullBehaviorTest('archive database inspection refuses ambiguous or invalid user-directed message metadata', async (t) => {
   const f = await fixture(t);
   for (const patch of [
     { targetUser: 'true' },
@@ -2352,7 +2353,7 @@ test('archive database inspection refuses ambiguous or invalid user-directed mes
   }
 });
 
-test('archive database inspection refuses malformed notification attribution and contradictory reply references', async (t) => {
+fullBehaviorTest('archive database inspection refuses malformed notification attribution and contradictory reply references', async (t) => {
   const f = await fixture(t);
   type Change = { kind: string; id: string; patch: Record<string, unknown> };
   const cases: Array<Change | Change[]> = [
