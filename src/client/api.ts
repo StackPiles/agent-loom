@@ -1,5 +1,6 @@
 import type {
   Message,
+  ReasoningPage,
   ServerEvent,
   Snapshot,
   SnapshotCollection,
@@ -103,11 +104,24 @@ export const mailApi = {
   sendDraft: (id: string, options: MailSendOptions) =>
     api<MailDraft>(`/mail/drafts/${encodeURIComponent(id)}/send`, 'POST', options),
 };
+export function fetchReasoningPage(
+  messageId: string,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<ReasoningPage> {
+  return api<ReasoningPage>(
+    `/messages/${encodeURIComponent(messageId)}/reasoning?offset=${offset}`,
+    'GET',
+    undefined,
+    signal,
+  );
+}
+
 export function subscribe(
   onEvent: (event: ServerEvent) => void,
   onConnected: (connected: boolean) => void,
 ) {
-  const stream = new EventSource('/api/events?protocol=2', { withCredentials: true });
+  const stream = new EventSource('/api/events?protocol=3', { withCredentials: true });
   stream.onopen = () => onConnected(true);
   stream.onerror = () => onConnected(false);
   stream.onmessage = (event) => {
