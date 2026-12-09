@@ -2,7 +2,15 @@
 
 ## Status
 
-Phase 1 is a measurement-only change. It does not change the production schema, data retention, the existing 64,000-character reasoning limit, or the application update version. Later phases must be reviewed against the measured baseline before modifying production data.
+Phase 1 establishes an opt-in measurement baseline. Phase 2a adds the isolated reasoning storage implementation and integrity tests. It is deliberately not connected to the Controller or production message migration yet. The existing 64,000-character runtime limit, client projections, production data retention and application update version remain unchanged. The entire feature set is intended to ship together as v0.24.0, after integration, migration and end-to-end validation.
+
+### Phase 2a storage contract
+
+The existing objects table holds private reasoningIndexes and reasoningChunks records, scoped by the original room, message and optional task IDs. The index contains the stored length, bounded tail preview and truncation flag. Fixed 8,192 UTF-16-unit chunks are addressed by message identity and ordinal and carry SHA-256 integrity checks. The initial safety ceiling is 4,194,304 UTF-16 units per message (provisional; validate under realistic multi-turn workloads). The preview is at most 4,096 units and detail reads are limited to 65,536 units per page. These are storage offsets, not inference token limits. Explicit truncation survives legacy migration.
+
+Migration verifies each chunk before retiring the inline source in the same SQLite savepoint. Appends update only the affected tail/new chunks and index; the canonical message JSON is not rewritten on each append. A damaged or missing chunk fails explicitly. Room deletion includes both new record kinds, and encrypted archive inspection checks scope, coverage, keys, checksums and preview consistency. The SQLite schema remains unchanged.
+
+Do not activate these writes against production messages before implementing the matching public preview, paging and streaming/reconnect contract; the old client expects inline reasoning. No legacy message is migrated automatically in Phase 2a. Full backup/restore, runtime, transport, browser and performance validation remains required.
 
 ## Baseline
 
