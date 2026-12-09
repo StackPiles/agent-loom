@@ -36,6 +36,7 @@ import {
   type DataTransferSummary,
 } from '../shared/data-transfer.js';
 import { ACTIVE, VERSION } from './controller.js';
+import { validateReasoningArchiveRecord } from './reasoning-storage.js';
 import type { Task } from '../shared/types.js';
 import { MAX_HANDOFF_LIMIT } from '../shared/handoffs.js';
 import { IMAGE_STORAGE_UNUSED_DAYS } from '../shared/image-storage.js';
@@ -1322,6 +1323,15 @@ export async function inspectArchiveDatabase(
                 (!Array.isArray(value.targetBotIds) || value.targetBotIds.length > 0))))
         )
           reject('The archive contains an invalid user-directed message.');
+      }
+      try {
+        validateReasoningArchiveRecord(
+          { get: <T>(kind: string, id: string) => readSavedRecord(kind, id) as T | undefined },
+          row.kind,
+          row.id,
+        );
+      } catch {
+        reject('The archive contains invalid reasoning storage.');
       }
       validateNotificationMetadata(row.kind, value, readSavedRecord);
       validateServiceAccountSharing(row.kind, value);
