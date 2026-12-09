@@ -474,7 +474,6 @@ export interface ServerEvent {
     | 'state_patch'
     | 'message_delta'
     | 'message_reasoning_delta'
-    | 'message_reasoning_preview'
     | 'message_updated'
     | 'heartbeat';
   data:
