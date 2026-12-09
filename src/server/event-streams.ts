@@ -227,7 +227,7 @@ export class EventStreams {
         return false;
       }
       if (type === 'state_patch' && client.protocol === 1) return false;
-      if (type === 'message_reasoning_delta' && client.protocol === 3) return false;
+      if (client.protocol === 3 && (type === 'message_reasoning_delta' || type === 'message_delta' || type === 'message_updated')) return false;
       // Heartbeats are dispensable and must not consume a stalled queue.
       return type !== 'heartbeat' || client.sender.idle;
     });
@@ -278,9 +278,7 @@ export class EventStreams {
       const wanted =
         type === 'state_patch'
           ? patches
-          : type === 'message_reasoning_delta'
-            ? [...this.clients].some((client) => client.protocol !== 3)
-            : any;
+          : [...this.clients].some((client) => client.protocol !== 3);
       const existing = this.forwards.get(type);
       if (wanted && !existing) {
         const forward = (data: ServerEvent['data']) => this.broadcast(type, data);

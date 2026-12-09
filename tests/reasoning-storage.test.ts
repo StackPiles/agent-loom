@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Message } from '../src/shared/types.js';
 import { Store } from '../src/server/store.js';
+import { migrateLegacyReasoningBatch, reasoningMigrationHighWater } from '../src/server/reasoning-migration.js';
 import { planRoomDeletion, purgeRoomData } from '../src/server/room-deletion-data.js';
 import { inspectArchiveDatabase } from '../src/server/data-transfer-archive.js';
 import {
@@ -270,3 +271,28 @@ test('encrypted transfer database inspection accepts valid chunks and rejects da
     }
   }
 });
+
+test('bounded migration retains skipped live messages and is idempotent across passes', () =>
+  withStore((store) => {
+    const old = fixture(store, 'msg_batch_old', { reasoning: 'legacy😀' });
+    const live = fixture(store, 'msg_batch_live', { reasoning: 'still receiving', status: 'streaming' });
+    const end = reasoningMigrationHighWater(store);
+    let cursor = 0;
+    let migrated = 0;
+    let skipped = 0;
+    for (;;) {
+      const batch = migrateLegacyReasoningBatch(store, cursor, end, 2);
+      assert.ok(batch.scanned <= 2);
+      migrated += batch.migrated;
+      skipped += batch.skipped;
+      if (batch.done) break;
+      assert.ok(batch.cursor > cursor);
+      cursor = batch.cursor;
+    }
+    assert.equal(migrated, 1);
+    assert.equal(skipped, 1);
+    assert.equal(readAll(store, old.id), old.reasoning);
+    assert.equal(store.get<Message>('messages', live.id)?.reasoning, live.reasoning);
+    const repeated = migrateLegacyReasoningBatch(store, 0, reasoningMigrationHighWater(store), 256);
+    assert.equal(repeated.migrated, 0);
+  }));

@@ -2,7 +2,7 @@
 
 ## Status
 
-Phase 1 establishes an opt-in measurement baseline. Phase 2a adds isolated reasoning storage; Phase 2b connects the Controller, preview protocol 3 and paginated detail API while preserving protocols 1 and 2. Phase 3 adds the native reasoning reader. The changes are under development and CI verification; proactive migration, full history pagination, retention policy and end-to-end performance validation remain outstanding. The entire feature set is intended to ship together as v0.24.0.
+Phase 1 establishes an opt-in measurement baseline. Phase 2a adds isolated reasoning storage; Phase 2b connects the Controller, preview protocol 3 and paginated detail API while preserving protocols 1 and 2. Phase 3 adds the native reasoning reader. The changes are under development and CI verification; bounded proactive migration and shared client history indexes are now implemented. Full history pagination, retention policy and end-to-end performance validation remain outstanding. The entire feature set is intended to ship together as v0.24.0.
 
 ### Phase 2a storage contract
 
@@ -54,3 +54,5 @@ For a locked database, use a cleanly stopped instance or a complete consistent o
 - Exact model context equivalence and identical operation replay guards before/after migration; tests for paused/resumed, failed/interrupted tasks, active work, pending approval, unknown mail delivery, notification reply and encrypted transfer.
 - Crash/restart at each migration boundary, archive corruption, insufficient disk, concurrent streams and room deletion; no lost canonical history.
 - No routine large benchmark added to the three-platform CI matrix. Retention functionality is not enabled until implementation and regressions pass.
+
+The startup migration walks a fixed rowid high-water mark, at most 64 records and approximately 256 Ki UTF-16 units of eligible legacy reasoning per tick. It yields 250 ms between batches, defers during maintenance/data transfer, and retains live, oversized, missing-room or failed records. Migration is idempotent across restart. Protocol 3 receives coalesced committed patches; legacy protocols continue receiving their original stream. Client indexes reuse immutable record references and avoid a global history scan for each visible task card; they do not yet replace server-side pagination.

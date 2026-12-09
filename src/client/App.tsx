@@ -31,6 +31,7 @@ import {
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import type { Room, Snapshot } from '../shared/types';
 import { api, applyEvent, ApiError, subscribe } from './api';
+import { indexMessages, indexTasks, indexActivities, indexApprovals } from './history-index';
 import {
   AppContext,
   activeStatuses,
@@ -287,12 +288,17 @@ export default function App() {
     setError('');
     seenNotifications.current = null;
   }, []);
+  const messageIndex = useMemo(() => indexMessages(data?.messages ?? []), [data?.messages]);
+  const taskIndex = useMemo(() => indexTasks(data?.tasks ?? []), [data?.tasks]);
+  const activityIndex = useMemo(() => indexActivities(data?.activities ?? []), [data?.activities]);
+  const approvalIndex = useMemo(() => indexApprovals(data?.approvals ?? []), [data?.approvals]);
+  const history = useMemo(() => ({ messages: messageIndex, tasks: taskIndex, activities: activityIndex, approvals: approvalIndex }), [messageIndex, taskIndex, activityIndex, approvalIndex]);
   const context = useMemo(
     () =>
       data
-        ? { data, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut }
+        ? { data, history, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut }
         : null,
-    [data, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut],
+    [data, history, locale, t, view, roomId, connected, navigate, refresh, toast, mutate, signOut],
   );
 
   if (auth)

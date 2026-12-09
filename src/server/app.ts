@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Store } from './store.js';
+import { createReasoningMigration } from './reasoning-migration.js';
 import { ACTIVE, Controller, VERSION, problem } from './controller.js';
 import { createRuntime } from './runtime/index.js';
 import type { Runtime, RuntimeHost, RuntimeShutdownReason } from './runtime/contract.js';
@@ -88,6 +89,8 @@ export async function createApp(options: AppOptions) {
     let verified = !updateMaintenance;
     controller.maintenance = updateMaintenance;
     startupCleanup.push(() => controller.shutdown('startup_failure'));
+    const reasoningMigration = createReasoningMigration({ store, changed: controller.changed, isPaused: () => controller.closing || controller.maintenance || Boolean(options.dataTransfer?.maintenance) });
+    startupCleanup.push(() => reasoningMigration.shutdown());
     const imageStorage = createImageStorage({
       store,
       onChanged: controller.changed,
@@ -571,6 +574,7 @@ export async function createApp(options: AppOptions) {
     app.addHook('onReady', async () => {
       if (options.scheduler !== false && !updateMaintenance) scheduler.start();
       imageStorage.start();
+      if (options.scheduler !== false) reasoningMigration.start();
       app.log.info(
         { event: 'loom_started', version: VERSION, updateVerification: updateMaintenance },
         'Agent Loom server started.',
@@ -583,6 +587,7 @@ export async function createApp(options: AppOptions) {
       // Close admission before awaiting other services. Each interrupted task
       // retains the same concrete shutdown cause, even if cleanup takes time.
       controller.closing = true;
+      reasoningMigration.shutdown();
       app.log.info(
         {
           event: 'loom_shutdown',

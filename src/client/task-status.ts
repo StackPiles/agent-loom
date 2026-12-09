@@ -1,5 +1,6 @@
 import type { Message, QueueState, Snapshot, Task, TaskStatus } from '../shared/types';
 import { isTaskOutputMessage } from '../shared/message-context.js';
+import type { HistoryIndex } from './history-index';
 import { taskWorkResumeDetail } from './task-work';
 import { taskErrorPresentation } from './task-diagnostics';
 
@@ -217,13 +218,12 @@ export function getTaskStatus(
     Partial<Pick<Snapshot, 'bots'>>,
   locale: 'ja' | 'en',
   connected?: boolean,
+  history?: HistoryIndex,
 ): TaskPresentation {
   let presentation = getTaskPresentation(task.status, locale, {
-    message: data.messages.findLast((item) => item.taskId === task.id && isTaskOutputMessage(item)),
+    message: history ? history.messages.outputByTask.get(task.id)?.at(-1) : data.messages.findLast((item) => item.taskId === task.id && isTaskOutputMessage(item)),
     waitingReason: data.queue.waitingTasks?.find((item) => item.taskId === task.id)?.reason,
-    hasPendingApproval: data.approvals.some(
-      (item) => item.taskId === task.id && item.status === 'pending',
-    ),
+    hasPendingApproval: history ? (history.approvals.byTask.get(task.id) ?? []).some((item) => item.status === 'pending') : data.approvals.some((item) => item.taskId === task.id && item.status === 'pending'),
     connected,
   });
   if (task.status === 'failed' && task.contextHold) {

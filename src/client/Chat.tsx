@@ -95,7 +95,7 @@ export function Chat(props: ChatProps) {
 }
 
 function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
-  const { data, t, locale, mutate, navigate, connected, toast } = useApp();
+  const { data, history, t, locale, mutate, navigate, connected, toast } = useApp();
   const [edit, setEdit] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [archive, setArchive] = useState(false);
@@ -194,7 +194,7 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
   const composerInputRef = useRef<HTMLDivElement>(null);
   const roomMenuRef = useRef<HTMLDetailsElement>(null);
   const botsById = new Map(data.bots.map((bot) => [bot.id, bot]));
-  const tasksById = new Map(data.tasks.map((task) => [task.id, task]));
+  const tasksById = history?.tasks.byId ?? new Map(data.tasks.map((task) => [task.id, task]));
   const inputTask = taskInputTarget ? tasksById.get(taskInputTarget.taskId) : undefined;
   const inputBot = inputTask ? botsById.get(inputTask.botId) : undefined;
   const inputTaskEligible =
@@ -208,17 +208,15 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
     !!room?.botIds.includes(inputTask.botId);
   const members = data.bots.filter((bot) => room?.botIds.includes(bot.id));
   const enabled = members.filter((bot) => bot.enabled);
-  const messages = data.messages.filter((message) => message.roomId === room?.id);
-  const tasks = data.tasks.filter((task) => task.roomId === room?.id);
+  const messages = history ? history.messages.byRoom.get(room?.id ?? '') ?? [] : data.messages.filter((message) => message.roomId === room?.id);
+  const tasks = history ? history.tasks.byRoom.get(room?.id ?? '') ?? [] : data.tasks.filter((task) => task.roomId === room?.id);
   const active = tasks.filter((task) => activeStatuses.includes(task.status));
   const pausedTasks = new Set(
     data.queue.waitingTasks?.filter((item) => item.reason === 'paused').map((item) => item.taskId),
   );
   const pausing =
     room?.paused && active.some((task) => task.status !== 'queued' && !pausedTasks.has(task.id));
-  const pending = data.approvals.filter(
-    (approval) => approval.roomId === room?.id && approval.status === 'pending',
-  );
+  const pending = (history ? history.approvals.byRoom.get(room?.id ?? '') ?? [] : data.approvals.filter((approval) => approval.roomId === room?.id)).filter((approval) => approval.status === 'pending');
   const liveMessageIds = new Set(
     active
       .filter((task) => task.status === 'running' && !pausedTasks.has(task.id))
@@ -249,10 +247,7 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
       !representedTasks.has(approval.taskId) &&
       !standaloneTasks.some((task) => task.id === approval.taskId),
   );
-  const activities = data.activities
-    .filter((activity) => activity.roomId === room?.id)
-    .slice(-60)
-    .reverse();
+  const activities = (history ? history.activities.byRoom.get(room?.id ?? '') ?? [] : data.activities.filter((activity) => activity.roomId === room?.id)).slice(-60).reverse();
   const ready =
     data.settings.demoMode || !!(data.settings.model.baseUrl && data.settings.model.modelId);
   const mentionQuery = mention?.query.toLowerCase() || '';

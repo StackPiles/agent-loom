@@ -52,27 +52,22 @@ export function RunProgress({
   message?: Message;
   onTaskInput?: (taskId: string) => void;
 }) {
-  const { data, t, locale, mutate, connected } = useApp();
-  const task = data.tasks.find((item) => item.id === taskId);
+  const { data, history, t, locale, mutate, connected } = useApp();
+  const task = history ? history.tasks.byId.get(taskId) : data.tasks.find((item) => item.id === taskId);
   const inputRoom = task && data.rooms.find((item) => item.id === task.roomId);
   const inputBot = task && data.bots.find((item) => item.id === task.botId);
-  const siblings = data.messages.filter(
-    (item) => item.taskId === taskId && isTaskOutputMessage(item),
-  );
+  const siblings = history ? history.messages.outputByTask.get(taskId) ?? [] : data.messages.filter((item) => item.taskId === taskId && isTaskOutputMessage(item));
   const currentRun = !message || siblings.at(-1)?.id === message.id;
   const currentMessage = message
-    ? data.messages.find((item) => item.id === message.id) || message
+    ? (history ? history.messages.byId.get(message.id) : data.messages.find((item) => item.id === message.id)) || message
     : undefined;
-  const activities = data.activities.filter(
+  const activities = (history ? history.activities.byTask.get(taskId) ?? [] : data.activities.filter((item) => item.taskId === taskId)).filter(
     (item) =>
-      item.taskId === taskId &&
       (item.messageId
         ? item.messageId === message?.id
         : runOwnsEvent(message, item.createdAt, siblings)),
   );
-  const approvals = data.approvals.filter(
-    (item) => item.taskId === taskId && runOwnsEvent(message, item.createdAt, siblings),
-  );
+  const approvals = (history ? history.approvals.byTask.get(taskId) ?? [] : data.approvals.filter((item) => item.taskId === taskId)).filter((item) => runOwnsEvent(message, item.createdAt, siblings));
   const pending = approvals.filter((item) => item.status === 'pending');
   const decided = approvals.filter((item) => item.status !== 'pending');
   const running = !!task && currentRun && activeStatuses.includes(task.status);
@@ -85,7 +80,7 @@ export function RunProgress({
   const waiting = running
     ? data.queue.waitingTasks?.find((item) => item.taskId === taskId)
     : undefined;
-  const presentation = task ? getTaskStatus(task, data, locale, connected) : undefined;
+  const presentation = task ? getTaskStatus(task, data, locale, connected, history) : undefined;
   const liveReasoning = currentRun && presentation?.phase === 'thinking';
   const reasoningPhase = liveReasoning
     ? 'streaming'
