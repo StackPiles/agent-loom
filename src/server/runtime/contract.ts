@@ -103,7 +103,9 @@ export interface RuntimeHost {
   updateTask(id: string, patch: Partial<Task>, cause?: TaskUpdateCause): void;
   addMessage(message: Omit<Message, 'id' | 'createdAt'>): Message;
   appendMessage(id: string, delta: string): void;
-  /** Persist and immediately publish provider-reported reasoning, separately from answer text. */
+  /** Hosts without chunk storage retain their legacy bounded display contract. */
+  readonly reasoningStorageLimit?: number;
+  /** Persist and publish provider-reported reasoning, separately from answer text. */
   appendReasoning(id: string, delta: string): void;
   updateMessage(id: string, patch: Partial<Message>): void;
   addActivity(activity: Omit<Activity, 'id' | 'createdAt'>): Activity;
