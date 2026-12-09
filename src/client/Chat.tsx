@@ -1924,6 +1924,7 @@ const MessageItem = memo(
     previous.message.taskInputId === next.message.taskInputId &&
     previous.message.reasoning === next.message.reasoning &&
     previous.message.reasoningLength === next.message.reasoningLength &&
+    previous.message.reasoningExpiredAt === next.message.reasoningExpiredAt &&
     previous.message.reasoningStatus === next.message.reasoningStatus &&
     previous.message.reasoningTruncated === next.message.reasoningTruncated &&
     previous.message.attachments === next.message.attachments &&

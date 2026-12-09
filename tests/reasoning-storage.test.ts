@@ -11,6 +11,8 @@ import { inspectArchiveDatabase } from '../src/server/data-transfer-archive.js';
 import {
   appendStoredReasoning,
   compressStoredReasoning,
+  expireStoredReasoning,
+  projectMessageReasoning,
   getStoredReasoningIndex,
   migrateMessageReasoning,
   readStoredReasoningPage,
@@ -314,7 +316,7 @@ test('lossless compression preserves every UTF-16 unit, answer, offset and archi
     const chunk = store.list<{ id: string; gzip?: string }>(REASONING_CHUNK_KIND).find((row) => row.gzip)!;
     validateReasoningArchiveRecord(store, REASONING_CHUNK_KIND, chunk.id);
     assert.throws(() => appendStoredReasoning(store, message.id, 'late'), /compressed/i);
-    store.patch(REASONING_CHUNK_KIND, chunk.id, { gzip: 'AAAA' });
+    store.patch<{ id: string; gzip?: string }>(REASONING_CHUNK_KIND, chunk.id, { gzip: 'AAAA' });
     assert.throws(() => readStoredReasoningPage(store, message.id, 0), /damaged/);
   }));
 
@@ -326,4 +328,33 @@ test('compression rejects streaming reasoning without modifying the original', (
     assert.throws(() => compressStoredReasoning(store, message.id), /settled/);
     assert.deepEqual(store.list(REASONING_CHUNK_KIND), chunks);
     assert.equal(readAll(store, message.id), 'live'.repeat(1000));
+  }));
+
+test('expiry preserves answer and explicit tombstone, rejects late writes and rolls back incomplete removal', () =>
+  withStore((store) => {
+    const original = '保存済みの推論'.repeat(6000);
+    const message = fixture(store, 'msg_expire', { reasoning: original });
+    migrateMessageReasoning(store, message.id);
+    compressStoredReasoning(store, message.id);
+    const canonical = store.get<Message>('messages', message.id)!;
+    const before = store.list(REASONING_CHUNK_KIND);
+    store.db.exec("CREATE TEMP TRIGGER reasoning_expire_failure BEFORE DELETE ON objects WHEN OLD.kind='reasoningChunks' AND json_extract(OLD.data,'$.ordinal')=1 BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+    assert.throws(() => expireStoredReasoning(store, message.id));
+    assert.deepEqual(store.list(REASONING_CHUNK_KIND), before);
+    assert.equal(readAll(store, message.id), original);
+    store.db.exec('DROP TRIGGER reasoning_expire_failure;');
+    const result = expireStoredReasoning(store, message.id, '2026-12-09T00:00:00.000Z');
+    assert.ok(result.chunks > 0);
+    assert.ok(result.savedBytes > 0);
+    assert.equal(store.list(REASONING_CHUNK_KIND).length, 0);
+    assert.deepEqual(store.get<Message>('messages', message.id), canonical);
+    assert.equal(projectMessageReasoning(store, canonical, true).reasoningExpiredAt, '2026-12-09T00:00:00.000Z');
+    assert.equal(projectMessageReasoning(store, canonical, false).reasoning, undefined);
+    assert.throws(() => readStoredReasoningPage(store, message.id, 0), /retention policy/);
+    assert.throws(() => appendStoredReasoning(store, message.id, 'late'), /expired/i);
+    assert.deepEqual(expireStoredReasoning(store, message.id), { chunks: 0, savedBytes: 0 });
+    validateReasoningArchiveRecord(store, REASONING_INDEX_KIND, message.id);
+    // An expired record must not carry surviving private text in a transfer.
+    store.put(REASONING_CHUNK_KIND, before[0] as { id: string });
+    assert.throws(() => validateReasoningArchiveRecord(store, REASONING_CHUNK_KIND, (before[0] as { id: string }).id), /damaged/);
   }));
