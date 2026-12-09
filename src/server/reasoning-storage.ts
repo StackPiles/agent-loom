@@ -1,0 +1,290 @@
+import { createHash } from 'node:crypto';
+import type { Message } from '../shared/types.js';
+import type { Store } from './store.js';
+
+/**
+ * Display-only storage. Pi conversation state and operation receipts do not
+ * depend on these records. Keep the existing objects table / transfer schema.
+ * The controller and browser must opt in together; this module does not
+ * install a migration or change the current message projection on its own.
+ */
+export const REASONING_INDEX_KIND = 'reasoningIndexes';
+export const REASONING_CHUNK_KIND = 'reasoningChunks';
+export const REASONING_CHUNK_UNITS = 8192;
+export const REASONING_PREVIEW_UNITS = 4096;
+export const REASONING_MAX_UNITS = 4 * 1024 * 1024;
+export const REASONING_PAGE_MAX_UNITS = 64 * 1024;
+
+type Scope = {
+  roomId: string;
+  messageId: string;
+  taskId?: string;
+};
+
+export interface ReasoningIndex extends Scope {
+  id: string;
+  version: 1;
+  /** UTF-16 code units: identical to JavaScript string offsets. */
+  length: number;
+  /** Bounded tail for the ordinary chat panel. Never treat it as the full text. */
+  preview: string;
+  /** True if any provider text was already lost or the storage safety cap was reached. */
+  truncated: boolean;
+}
+
+interface ReasoningChunk extends Scope {
+  id: string;
+  version: 1;
+  ordinal: number;
+  text: string;
+  sha256: string;
+}
+
+export interface ReasoningPage {
+  offset: number;
+  nextOffset: number;
+  totalLength: number;
+  text: string;
+  truncated: boolean;
+  hasMore: boolean;
+}
+
+const invalid = () => new Error('Reasoning storage is missing, inconsistent or damaged.');
+
+function digest(text: string): string {
+  // UTF-16LE preserves exact JS code units, including a split surrogate pair.
+  return createHash('sha256').update(text, 'utf16le').digest('hex');
+}
+
+function chunkId(messageId: string, ordinal: number): string {
+  return digest(messageId) + '_' + String(ordinal);
+}
+
+function scope(message: Message): Scope {
+  return {
+    roomId: message.roomId,
+    messageId: message.id,
+    ...(message.taskId !== undefined ? { taskId: message.taskId } : {}),
+  };
+}
+
+function sameScope(record: Scope, message: Message): boolean {
+  return (
+    record.messageId === message.id &&
+    record.roomId === message.roomId &&
+    record.taskId === message.taskId
+  );
+}
+
+function readIndex(store: Store, message: Message): ReasoningIndex | undefined {
+  const index = store.get<ReasoningIndex>(REASONING_INDEX_KIND, message.id);
+  if (!index) return undefined;
+  if (
+    index.version !== 1 ||
+    index.id !== message.id ||
+    !sameScope(index, message) ||
+    !Number.isSafeInteger(index.length) ||
+    index.length < 0 ||
+    index.length > REASONING_MAX_UNITS ||
+    typeof index.preview !== 'string' ||
+    index.preview.length > Math.min(index.length, REASONING_PREVIEW_UNITS) ||
+    typeof index.truncated !== 'boolean'
+  )
+    throw invalid();
+  return index;
+}
+
+function readChunk(
+  store: Store,
+  message: Message,
+  ordinal: number,
+  totalLength: number,
+): ReasoningChunk {
+  const id = chunkId(message.id, ordinal);
+  const record = store.get<ReasoningChunk>(REASONING_CHUNK_KIND, id);
+  const expected = Math.min(REASONING_CHUNK_UNITS, totalLength - ordinal * REASONING_CHUNK_UNITS);
+  if (
+    !record ||
+    record.id !== id ||
+    record.version !== 1 ||
+    !sameScope(record, message) ||
+    record.ordinal !== ordinal ||
+    expected <= 0 ||
+    typeof record.text !== 'string' ||
+    record.text.length !== expected ||
+    record.sha256 !== digest(record.text)
+  )
+    throw invalid();
+  return record;
+}
+
+function getMessage(store: Store, id: string): Message {
+  const message = store.get<Message>('messages', id);
+  if (!message) throw Object.assign(new Error('Message not found.'), { statusCode: 404 });
+  return message;
+}
+
+function transaction<T>(store: Store, action: () => T): T {
+  // Savepoints permit use from an existing controller transaction. No awaits:
+  // the index and its chunks are committed or rolled back as one unit.
+  store.db.exec('SAVEPOINT reasoning_write');
+  try {
+    const result = action();
+    store.db.exec('RELEASE SAVEPOINT reasoning_write');
+    return result;
+  } catch (error) {
+    store.db.exec('ROLLBACK TO SAVEPOINT reasoning_write');
+    store.db.exec('RELEASE SAVEPOINT reasoning_write');
+    throw error;
+  }
+}
+
+function tail(text: string): string {
+  let preview = text.slice(-REASONING_PREVIEW_UNITS);
+  if (/^[\uDC00-\uDFFF]/.test(preview)) preview = preview.slice(1);
+  return preview;
+}
+
+function writeDelta(
+  store: Store,
+  message: Message,
+  index: ReasoningIndex,
+  delta: string,
+): ReasoningIndex {
+  if (!delta || index.truncated) return index;
+  let accepted = delta.slice(0, REASONING_MAX_UNITS - index.length);
+  const truncated = accepted.length < delta.length;
+  if (truncated && /[\uD800-\uDBFF]$/.test(accepted)) accepted = accepted.slice(0, -1);
+  let offset = index.length;
+  let cursor = 0;
+  while (cursor < accepted.length) {
+    const ordinal = Math.floor(offset / REASONING_CHUNK_UNITS);
+    const position = offset % REASONING_CHUNK_UNITS;
+    const id = chunkId(message.id, ordinal);
+    const previous = position ? readChunk(store, message, ordinal, index.length).text : '';
+    if (!position && store.get(REASONING_CHUNK_KIND, id)) throw invalid();
+    const addition = accepted.slice(cursor, cursor + REASONING_CHUNK_UNITS - position);
+    const text = previous + addition;
+    store.put<ReasoningChunk>(REASONING_CHUNK_KIND, {
+      ...scope(message),
+      id,
+      version: 1,
+      ordinal,
+      text,
+      sha256: digest(text),
+    });
+    offset += addition.length;
+    cursor += addition.length;
+  }
+  const next: ReasoningIndex = {
+    ...index,
+    length: offset,
+    preview: tail(index.preview + accepted),
+    truncated,
+  };
+  store.put(REASONING_INDEX_KIND, next);
+  return next;
+}
+
+function emptyIndex(message: Message): ReasoningIndex {
+  return { ...scope(message), id: message.id, version: 1, length: 0, preview: '', truncated: false };
+}
+
+/**
+ * Copy legacy text exactly, then remove its redundant inline copy atomically.
+ * Previously truncated messages stay explicitly truncated; missing text is
+ * never reconstructed. The caller must enable the matching browser projection
+ * before using this migration on production messages.
+ */
+export function migrateMessageReasoning(store: Store, messageId: string): ReasoningIndex | undefined {
+  return transaction(store, () => {
+    const message = getMessage(store, messageId);
+    const existing = readIndex(store, message);
+    if (existing) {
+      if (message.reasoning !== undefined) throw invalid();
+      return existing;
+    }
+    if (message.reasoning === undefined && !message.reasoningTruncated) return undefined;
+    const legacy = message.reasoning ?? '';
+    // Lossless migration must not apply the new-write cap to an older record.
+    // Refuse rather than discard if a nonstandard legacy value exceeds it.
+    if (legacy.length > REASONING_MAX_UNITS) throw invalid();
+    let index = writeDelta(store, message, emptyIndex(message), legacy);
+    index = { ...index, truncated: Boolean(message.reasoningTruncated) };
+    store.put(REASONING_INDEX_KIND, index);
+    // Verify each bounded chunk before retiring the only inline copy.
+    for (let ordinal = 0; ordinal * REASONING_CHUNK_UNITS < legacy.length; ordinal++) {
+      const start = ordinal * REASONING_CHUNK_UNITS;
+      if (
+        readChunk(store, message, ordinal, index.length).text !==
+        legacy.slice(start, start + REASONING_CHUNK_UNITS)
+      )
+        throw invalid();
+    }
+    store.patch<Message>('messages', message.id, { reasoning: undefined });
+    return index;
+  });
+}
+
+/** Appends only the affected tail/chunks and the bounded index, not the message JSON. */
+export function appendStoredReasoning(
+  store: Store,
+  messageId: string,
+  delta: string,
+): ReasoningIndex | undefined {
+  return transaction(store, () => {
+    let message = getMessage(store, messageId);
+    let index = readIndex(store, message);
+    if (!index && (message.reasoning !== undefined || message.reasoningTruncated)) {
+      index = migrateMessageReasoning(store, messageId);
+      message = getMessage(store, messageId);
+    }
+    if (!delta) return index;
+    if (index && message.reasoning !== undefined) throw invalid();
+    return writeDelta(store, message, index ?? emptyIndex(message), delta);
+  });
+}
+
+export function getStoredReasoningIndex(store: Store, messageId: string): ReasoningIndex | undefined {
+  return readIndex(store, getMessage(store, messageId));
+}
+
+/** Offset-based bounded reads. The caller can reconcile a growing stream by offset. */
+export function readStoredReasoningPage(
+  store: Store,
+  messageId: string,
+  offset: number,
+  limit = REASONING_PAGE_MAX_UNITS,
+): ReasoningPage | undefined {
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > REASONING_PAGE_MAX_UNITS
+  )
+    throw new RangeError('Invalid reasoning page range.');
+  const message = getMessage(store, messageId);
+  const index = readIndex(store, message);
+  if (!index) return undefined;
+  if (offset > index.length) throw new RangeError('Reasoning offset exceeds stored length.');
+  const end = Math.min(index.length, offset + limit);
+  const parts: string[] = [];
+  let cursor = offset;
+  while (cursor < end) {
+    const ordinal = Math.floor(cursor / REASONING_CHUNK_UNITS);
+    const position = cursor % REASONING_CHUNK_UNITS;
+    const chunk = readChunk(store, message, ordinal, index.length);
+    const part = chunk.text.slice(position, position + end - cursor);
+    parts.push(part);
+    cursor += part.length;
+  }
+  return {
+    offset,
+    nextOffset: end,
+    totalLength: index.length,
+    text: parts.join(''),
+    truncated: index.truncated,
+    hasMore: end < index.length,
+  };
+}
