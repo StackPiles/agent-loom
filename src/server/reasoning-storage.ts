@@ -15,6 +15,8 @@ export const REASONING_PREVIEW_UNITS = 4096;
 export const REASONING_MAX_UNITS = 4 * 1024 * 1024;
 export const REASONING_PAGE_MAX_UNITS = 64 * 1024;
 
+type ReasoningReader = Pick<Store, 'get'>;
+
 type Scope = {
   roomId: string;
   messageId: string;
@@ -76,7 +78,7 @@ function sameScope(record: Scope, message: Message): boolean {
   );
 }
 
-function readIndex(store: Store, message: Message): ReasoningIndex | undefined {
+function readIndex(store: ReasoningReader, message: Message): ReasoningIndex | undefined {
   const index = store.get<ReasoningIndex>(REASONING_INDEX_KIND, message.id);
   if (!index) return undefined;
   if (
@@ -95,7 +97,7 @@ function readIndex(store: Store, message: Message): ReasoningIndex | undefined {
 }
 
 function readChunk(
-  store: Store,
+  store: ReasoningReader,
   message: Message,
   ordinal: number,
   totalLength: number,
@@ -118,9 +120,10 @@ function readChunk(
   return record;
 }
 
-function getMessage(store: Store, id: string): Message {
+function getMessage(store: ReasoningReader, id: string): Message {
   const message = store.get<Message>('messages', id);
   if (!message) throw Object.assign(new Error('Message not found.'), { statusCode: 404 });
+  if (message.id !== id || typeof message.roomId !== 'string' || !message.roomId) throw invalid();
   return message;
 }
 
@@ -141,7 +144,8 @@ function transaction<T>(store: Store, action: () => T): T {
 
 function tail(text: string): string {
   let preview = text.slice(-REASONING_PREVIEW_UNITS);
-  if (/^[\uDC00-\uDFFF]/.test(preview)) preview = preview.slice(1);
+  if (preview.length === REASONING_PREVIEW_UNITS && /^[\uDC00-\uDFFF]/.test(preview))
+    preview = preview.slice(1);
   return preview;
 }
 
@@ -251,7 +255,7 @@ export function getStoredReasoningIndex(store: Store, messageId: string): Reason
 
 /** Offset-based bounded reads. The caller can reconcile a growing stream by offset. */
 export function readStoredReasoningPage(
-  store: Store,
+  store: ReasoningReader,
   messageId: string,
   offset: number,
   limit = REASONING_PAGE_MAX_UNITS,
@@ -287,4 +291,46 @@ export function readStoredReasoningPage(
     truncated: index.truncated,
     hasMore: end < index.length,
   };
+}
+
+/**
+ * Read-only validation for encrypted data transfer. Inspect an index's bounded
+ * chunks without materializing the whole text. Inspect every chunk separately
+ * too, so orphan, extra, wrongly scoped and mis-keyed records cannot pass.
+ */
+export function validateReasoningArchiveRecord(
+  store: ReasoningReader,
+  kind: string,
+  id: string,
+): void {
+  if (kind !== REASONING_INDEX_KIND && kind !== REASONING_CHUNK_KIND) return;
+  const row = store.get<ReasoningIndex | ReasoningChunk>(kind, id);
+  if (!row || typeof row.messageId !== 'string' || !row.messageId) throw invalid();
+  const message = getMessage(store, row.messageId);
+  const index = readIndex(store, message);
+  if (!index || message.reasoning !== undefined || !sameScope(row, message)) throw invalid();
+  if (message.reasoningTruncated && !index.truncated) throw invalid();
+  if (kind === REASONING_CHUNK_KIND) {
+    const chunk = row as ReasoningChunk;
+    if (
+      !Number.isSafeInteger(chunk.ordinal) ||
+      chunk.ordinal < 0 ||
+      chunk.ordinal >= Math.ceil(index.length / REASONING_CHUNK_UNITS) ||
+      id !== chunkId(message.id, chunk.ordinal)
+    )
+      throw invalid();
+    readChunk(store, message, chunk.ordinal, index.length);
+    return;
+  }
+  if (id !== message.id) throw invalid();
+  for (let ordinal = 0; ordinal * REASONING_CHUNK_UNITS < index.length; ordinal++) {
+    readChunk(store, message, ordinal, index.length);
+  }
+  const page = readStoredReasoningPage(
+    store,
+    message.id,
+    Math.max(0, index.length - REASONING_PREVIEW_UNITS),
+    REASONING_PREVIEW_UNITS,
+  );
+  if (!page || index.preview !== tail(page.text)) throw invalid();
 }
