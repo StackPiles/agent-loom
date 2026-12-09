@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync, statSync, lstatSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 
@@ -42,8 +42,9 @@ function fileBytes(path) {
 
 // Logical file lengths, not physical allocation; hard links may be counted twice.
 // Do not traverse symlinks, read file contents, or emit filenames.
-function directoryUsage(root) {
+function directoryUsage(root, classifySessions = false) {
   const totals = { files: 0, bytes: 0, skippedSymlinks: 0 };
+  const byKind = Object.create(null);
   const pending = [root];
   while (pending.length) {
     const current = pending.pop();
@@ -60,9 +61,16 @@ function directoryUsage(root) {
     } else if (info.isFile()) {
       totals.files++;
       totals.bytes += info.size;
+      if (classifySessions) {
+        const first = relative(root, current).split(sep)[0];
+        const category = first === 'assets' ? 'imageAssets' : first === 'assets-retired' ? 'imageRetirementMarkers' : current.endsWith('.bak') ? 'historyBackups' : current.endsWith('.jsonl') ? 'liveTranscripts' : 'other';
+        const entry = (byKind[category] ??= { files: 0, bytes: 0 });
+        entry.files++;
+        entry.bytes += info.size;
+      }
     }
   }
-  return totals;
+  return classifySessions ? { ...totals, byKind } : totals;
 }
 
 export function inspectHistory(dataDir) {
@@ -100,7 +108,7 @@ export function inspectHistory(dataDir) {
       },
       directories: Object.fromEntries(
         ['sessions', 'generated-images', 'browser-profiles'].map((name) => [
-          name, directoryUsage(join(root, name)),
+          name, directoryUsage(join(root, name), name === 'sessions'),
         ]),
       ),
       note: 'Logical sizes overlap (fields are part of collection JSON; hard links may repeat). Directory totals are not a transactional filesystem snapshot.',
@@ -204,8 +212,7 @@ export async function benchmarkHistory(count) {
     });
     controller.appendReasoning(message.id, 'Synthetic live reasoning. ');
     let snapshot = controller.getSnapshot();
-    const warmup = controller.getSnapshot();
-    if (warmup.messages.length !== count + 1) throw new Error('Unexpected message count.');
+    if (snapshot.messages.length !== count + 1) throw new Error('Unexpected message count.');
     const snapshotRead = timed(3, () => { snapshot = controller.getSnapshot(); });
     const afterSnapshot = memory();
     let encoded = '';
