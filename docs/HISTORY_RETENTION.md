@@ -1,0 +1,48 @@
+# History retention and UI scalability
+
+## Status
+
+Phase 1 is a measurement-only change. It does not change the production schema, data retention, the existing 64,000-character reasoning limit, or the application update version. Later phases must be reviewed against the measured baseline before modifying production data.
+
+## Baseline
+
+The current Controller snapshot contains every room's messages, tasks and activities. The client initially obtains it through HTTP and reconciles through SSE. The client reducer walks the message array for each reasoning delta; Chat scans room records, and each visible RunProgress scans related global collections. Store.patch reads and rewrites the JSON record on each append. Existing task archives change visibility, not storage. The model's Pi transcripts and already-excluded history backups are independent from these UI records.
+
+Do not infer browser paint time or M7 memory pressure solely from these observations.
+
+### Run the synthetic application benchmark
+
+Use Node.js 24 and the normal npm ci installation. The script creates a fresh isolated temporary data directory, uses actual Store, Controller and client applyEvent, and does not start a model, scheduler, browser or network connection. It cleans the temporary directory in a finally block. Run each scale in its own process:
+
+    node --import tsx scripts/history-profile.mjs benchmark 1000
+    node --import tsx scripts/history-profile.mjs benchmark 10000
+    node --import tsx scripts/history-profile.mjs benchmark 100000
+
+The counts are historical messages, with half as many completed tasks and two activities per task across ten rooms; a live synthetic message is added separately. Start at 1,000 and increase only on a host with adequate available memory and temporary disk space. Large fixtures intentionally stress the current all-history snapshot path and are not routine CI jobs. The small deterministic test exercises correctness, not timing thresholds.
+
+Compare snapshotBytes, snapshotRead, snapshotEncode, snapshotDecode, clientReducer, serverAppend, roomSelectionProxy and memory readings under the same hardware, Node version and fixture. The latter selection metric reproduces collection traversal, not actual React rendering. Server append excludes SSE transport, and memory samples are instantaneous, not peak. Measure actual browser long tasks, React commits, input-to-paint and SSE bytes separately with Chrome performance tooling on the same workload.
+
+### Inspect a stopped installation or a consistent offline copy
+
+Use the installation's actual LOOM_DATA_DIR (native default .loom). The diagnostic opens SQLite read-only and reports only aggregate counts and byte lengths, not text, credentials, record IDs or filenames:
+
+    node scripts/history-profile.mjs inspect .loom
+
+For a locked database, use a cleanly stopped instance or a complete consistent offline copy, not a copy of the active SQLite file alone. Do not stop a running production instance merely for this benchmark without coordinating its work. Do not share the data directory or secret.key. Fields are subsets of collection JSON, not additional bytes. Directory totals are logical lengths, so hard links may double count; SQLite reusable pages are not immediately freed filesystem bytes. Session assets, live JSONL and retained history backups are reported separately. Browser performance and the actual M7 storage profile remain unmeasured until a report is collected.
+
+## Approved direction and engineering constraints
+
+1. Split display payloads from execution data. Keep canonical requests, answers, IDs, task and work metadata, checkpoint state, learning records, approval evidence and operation receipts. Keep model context projection and task recovery exactly equivalent. Never delete an operation receipt merely because a UI task was archived.
+2. Store provider-supplied reasoning in appendable, ordered chunks separate from the message record. Keep a bounded inline preview and an explicit completeness/truncation state. Read only the selected message's full retained text on demand. Do not synthesize missing provider data or promise that legacy truncation is recoverable. Migrate old reasoning losslessly; preserve redacted/provider-omitted semantics. Keep a disk/record safety bound with an explicit failure state.
+3. Add a native reasoning dialog with independent scroll, approximately 90% viewport, close/Escape, copy retained text, and live update. Follow only at the bottom; opening and closing must not change room scroll. A closed dialog must not retain the full rendered text. Reconnect by revision/offset, not blind append, and distinguish archived, unavailable and expired text.
+4. Move browser history to bounded per-room pages with stable cursor ordering (including same-millisecond messages), small global status state, on-demand run detail and targeted subscriptions. Maintain room unread, task steering, cross-room approvals, historical pagination and scroll anchoring. Keep the existing full internal snapshot contract until all runtime callers are separated; version the browser transport and support old clients during transition. Avoid sending full reasoning inside both deltas and record patches.
+5. Add storage policy beside image storage: reversible compression after 30 days by default, optional deletion candidates after 90 days, automatic irreversible deletion off by default, configurable periods and explicit protection. Eligibility is based on authoritative completion and dependencies, not merely elapsed time or a manual archive flag. Protect incomplete/resumable tasks, active work and descendants, pending/uncertain operations, unresolved approvals, referenced checkpoints and explicitly protected records. Initially restrict irreversible deletion to display-only reasoning and redundant diagnostic text proved not to be required by any execution or audit path. Preserve operation arguments/results and intermediate progress with independent semantic value. Unknown dependency state blocks deletion.
+6. Perform migrations in bounded, restartable batches. Atomically publish verified archives before retiring duplicate rows; validate length/checksum and decompression limits, preserve the original on any error, preserve data transfer and room deletion ownership, and recheck eligibility at commit. Report actual bytes reclaimed separately from logical archive size; reuse SQLite pages and schedule explicit compaction only under a reviewed idle/maintenance condition with enough free space. No silent deletion of Pi transcripts or migration backups.
+
+## Acceptance gates
+
+- Baseline 1k/10k/100k before changing behavior; compare identical fixtures afterward. Initial targets for large histories: at least 80% smaller initial wire payload and 70% lower initial load time; these are goals, not results.
+- Browser traces: room switch, typing/scrolling with simultaneous streaming, initial load, history pagination, reasoning dialog update, closing/focus restoration.
+- Exact model context equivalence and identical operation replay guards before/after migration; tests for paused/resumed, failed/interrupted tasks, active work, pending approval, unknown mail delivery, notification reply and encrypted transfer.
+- Crash/restart at each migration boundary, archive corruption, insufficient disk, concurrent streams and room deletion; no lost canonical history.
+- No routine large benchmark added to the three-platform CI matrix. Retention functionality is not enabled until implementation and regressions pass.
