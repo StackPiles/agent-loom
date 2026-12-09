@@ -19,8 +19,12 @@ import { SERVICE_ROOM_MIGRATION_AUDIT_KIND } from './service-room-migration.js';
 import { retainedSessionImageHashes } from './runtime/session-images.js';
 import type { Store } from './store.js';
 
+import { REASONING_CHUNK_KIND, REASONING_INDEX_KIND } from './reasoning-storage.js';
+
 const scopedKinds = new Set([
   'messages',
+  REASONING_INDEX_KIND,
+  REASONING_CHUNK_KIND,
   'tasks',
   'taskInputs',
   'activities',
