@@ -3,9 +3,75 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// These suites exercise simulated UI, in-memory logic, or stubbed transports.
-// CI runs them once on Ubuntu. New suites run on every host until reviewed.
+// Linux runs the complete behavioral suite. Desktop CI focuses on native OS
+// behavior and representative end-to-end integration. Reviewed deterministic
+// state-machine, mock-provider, and UI suites are not repeated on every host.
+// Keep new or mixed OS-sensitive suites on every host until explicitly reviewed;
+// reconsider this classification when adding native filesystem/process cases.
 const hostIndependent = new Set([
+  // History projection, retention, and configuration logic on temporary SQLite stores.
+  'activity-storage.test.ts',
+  'history-profile.test.ts',
+  'room-history.test.ts',
+  'task-storage.test.ts',
+  'avatar-defaults.test.ts',
+  'context-projection.test.ts',
+  'model-configuration.test.ts',
+  'model-image-input.test.ts',
+  'model-token-budgets.test.ts',
+  'service-credential-fingerprint.test.ts',
+
+  // Task, approval, learning, and scheduling state machines; loopback model fixtures cover the full behavior matrix on Linux.
+  'automation-tools.test.ts',
+  'automation-wakeups.test.ts',
+  'autonomous-work.test.ts',
+  'concurrency.test.ts',
+  'learning-api.test.ts',
+  'learning-runtime.test.ts',
+  'notification-runtime.test.ts',
+  'notifications-api.test.ts',
+  'reasoning-context-runtime.test.ts',
+  'room-pause.test.ts',
+  'schedule-routes.test.ts',
+  'scheduled-wakeups.test.ts',
+  'scheduler.test.ts',
+  'schedules.test.ts',
+  'scheduling.test.ts',
+  'scheduling-approval.test.ts',
+  'scheduling-compaction.test.ts',
+  'task-archive-api.test.ts',
+  'task-history-automatic.test.ts',
+  'task-inputs-api.test.ts',
+  'task-steering-runtime.test.ts',
+  'wakeup-listing.test.ts',
+  'work-completion.test.ts',
+  'work-completion-tools.test.ts',
+  'work-context-runtime.test.ts',
+  'work-lifecycle-review.test.ts',
+
+  // Provider fixtures and account/service policy. Actual IMAP/SMTP transports, credentials at the OS storage boundary, and native browser suites remain on every host.
+  'mail-account-migration.test.ts',
+  'mail-context-runtime.test.ts',
+  'mail-providers.test.ts',
+  'mail-scheduler.test.ts',
+  'mail-tools.test.ts',
+  'mail.test.ts',
+  'service-accounts.test.ts',
+  'service-credential-api.test.ts',
+  'service-credential-runtime.test.ts',
+  'service-room-migration.test.ts',
+
+  // Mocked browser state, leases, and DOM input behavior; native browser and upload paths remain on every host.
+  'browser-input.test.ts',
+  'browser-manager.test.ts',
+  'browser-task-residency.test.ts',
+  'browser-worker-capacity.test.ts',
+
+  // Synthetic provider preference and generation admission tests; actual image file, upload, download and transport suites remain on every host.
+  'avatar-generations.test.ts',
+  'image-tests.test.ts',
+  'context-recovery-runtime.test.ts',
+
   'browser-credential.test.ts',
   'browser-peer-input.test.ts',
   'chat-scroll.test.ts',
