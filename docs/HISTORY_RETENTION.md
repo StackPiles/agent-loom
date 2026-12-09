@@ -94,3 +94,20 @@ The 100k comparison (b279b17) reduced initial data to 61,500,346 B and read/enco
 CI #233 passed on f8640ce, including real Chrome. The 100k baseline/candidate measurements were 291,632,539/39,389,254 bytes and 2,982.36/1,233.46 ms for summed read/encode/decode medians (86.5% payload reduction; 58.6% processing reduction). Candidate database read accounted for 893.53 ms. The 10k result was 79.8% and 53.7%; 1k payload was 12.4% smaller and processing 9.6% slower. These are synthetic processing proxies, not browser paint or M7 measurements.
 
 The browser run-reference query now uses a covering partial expression index; the exact output predicate is shared with its schema, and canonical created_at/rowid ordering is unchanged. The existing activity-task index serves the presence query without scanning activity bodies. The browser task projection discards duplicate completed output as each isolated task JSON is parsed instead of retaining a second task array. Model inputs and canonical records are not changed. The optional index is included in existing archive-schema validation; creation adds one initial index build and ongoing message-index maintenance. Evaluate that cost in the same benchmark, including streaming append and startup. Pinned rooms are excluded from irreversible expiry (lossless compression remains allowed); explicitly restored/protected tasks and directed posts cannot be cleaned up by the task retention service. Regression assertions extend existing suites only. Automatic deletion remains off by default.
+
+
+## v0.24.0 release candidate validation
+
+CI #234 and opt-in benchmark #4 completed successfully on 5a36238. All Linux shards, desktop portability suites, real Chrome and container health passed. Windows job wall time was 309 s (235 s tests), macOS 73 s (46 s tests), compared with 698 s / 265 s before the portability review.
+
+| Historical messages | Baseline bytes | Candidate bytes | Payload reduction | Baseline processing ms | Candidate processing ms | Processing reduction |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 2,910,039 | 2,550,166 | 12.4% | 19.59 | 20.45 | -4.4% |
+| 10,000 | 29,112,539 | 5,883,946 | 79.8% | 256.65 | 78.35 | 69.5% |
+| 100,000 | 291,632,539 | 39,389,254 | 86.5% | 3741.14 | 884.91 | 76.3% |
+
+The 100k case exceeds the 80% payload / 70% processing proxy targets. The browser snapshot read was 463.85 ms, encode 296.82 ms and decode 124.24 ms. These are not end-to-end page load or actual production measurements. The full internal snapshot is deliberately retained; its memory/processing results must not be confused with the browser projection. Model accuracy has not been independently benchmarked.
+
+Trade-offs: short-fragment persistence median rose from 0.18 to 0.43 ms (100k fixture; p95 0.41 to 0.65 ms), fixture seeding from 7.53 to 18.71 s, and controller startup after seeding from 1.98 to 2.13 s. Indexes and verified detail writes have write overhead; this startup measurement does not include building indexes in a populated production database. The first upgrade creates optional SQLite indexes and starts bounded, restartable display-log migration. Use the existing verified update launcher with its rollback snapshot. Manual downgrade of a migrated live database is not supported; restore the pre-update backup if required. Previously truncated reasoning is not recoverable; newly captured display reasoning is limited to 4,194,304 UTF-16 code units per run with an explicit truncation marker. Lossless compression after 30 days is on by default, auto-expiry off, and no VACUUM or transcript deletion is triggered.
+
+The release candidate updates package metadata and both READMEs, extends the existing reopen regression to exercise the older schema without optional indexes, and avoids related-history scans for recent, expired or already-compressed records in automatic maintenance. Final CI must validate this exact candidate before merging. The M7 installation is not updated here.

@@ -137,15 +137,34 @@ export function createTaskStorage(options: {
       compressedAt: index.compressedAt, expiredAt: index.expiredAt,
       canCompress: false, canDelete: false,
     };
-    value.block = index.expiredAt ? 'expired' : retentionBlock(store, message, task);
+    value.block = index.expiredAt ? 'expired' : undefined;
+    if (value.block) return value;
+    // Cheap age and ownership checks precede the potentially expensive
+    // related-task/work lookup. Old eligible rows still get the full check.
+    if (!task || task.roomId !== message.roomId || task.id !== message.taskId ||
+        !isTaskOutputMessage(message) || message.authorId !== task.botId) {
+      value.block = 'unverified';
+      return value;
+    }
+    if (task.keepReasoning || task.keepVisible) {
+      value.block = 'protected';
+      return value;
+    }
+    if (task.status !== 'completed' || task.contextHold ||
+        message.status !== 'complete' || message.reasoningStatus !== 'complete' ||
+        !task.completedAt || !Number.isFinite(Date.parse(task.completedAt))) {
+      value.block = 'unfinished';
+      return value;
+    }
+    const age = now - Date.parse(task.completedAt);
+    if (age < policy.compressAfterDays * DAY) {
+      value.block = 'recent';
+      return value;
+    }
+    value.block = retentionBlock(store, message, task);
     if (value.block) return value;
     if (saturatedUntil > now || (viewed.get(id) ?? 0) > now) {
       value.block = 'viewing';
-      return value;
-    }
-    const age = now - Date.parse(task!.completedAt!);
-    if (age < policy.compressAfterDays * DAY) {
-      value.block = 'recent';
       return value;
     }
     value.canCompress = !index.compressedAt;
@@ -259,6 +278,17 @@ export function createTaskStorage(options: {
             }
             continue;
           }
+          // Avoid re-scanning related history for tombstones, already
+          // compressed logs (when expiry is off), and not-yet-eligible ages.
+          const index = store.get<ReasoningIndex>(REASONING_INDEX_KIND, row.id);
+          if (!index || index.expiredAt) continue;
+          const ageTask = index.taskId ? store.get<Task>('tasks', index.taskId) : undefined;
+          if (!ageTask?.completedAt) continue;
+          const age = now - Date.parse(ageTask.completedAt);
+          if (!Number.isFinite(age) || !(
+            (policy.autoCompress && !index.compressedAt && age >= policy.compressAfterDays * DAY) ||
+            (policy.autoDelete && age >= policy.deleteAfterDays * DAY)
+          )) continue;
           const value = item(row.id, policy, now);
           const action = policy.autoDelete && value?.canDelete ? 'delete'
             : policy.autoCompress && value?.canCompress ? 'compress' : undefined;

@@ -8,6 +8,7 @@ import { Store } from '../src/server/store.js';
 import { migrateLegacyReasoningBatch, reasoningMigrationHighWater } from '../src/server/reasoning-migration.js';
 import { planRoomDeletion, purgeRoomData } from '../src/server/room-deletion-data.js';
 import { inspectArchiveDatabase } from '../src/server/data-transfer-archive.js';
+import { HISTORY_INDEX_SQL } from '../src/server/history-index-schema.js';
 import {
   appendStoredReasoning,
   compressStoredReasoning,
@@ -206,6 +207,15 @@ test('committed chunks survive a clean close and reopen; a second migration is a
     store.seed();
     const text = '再開後も保持する😀'.repeat(1700);
     const message = fixture(store, 'msg_reopen', { reasoning: text });
+    // Model a pre-upgrade database with inline reasoning and no optional
+    // history indexes. Reopening must build those indexes without changing
+    // the stored record before the verified migration runs.
+    for (const name of Object.keys(HISTORY_INDEX_SQL)) store.db.exec('DROP INDEX ' + name);
+    store.close();
+    store = new Store(root);
+    assert.deepEqual(store.get<Message>('messages', message.id), message);
+    for (const name of Object.keys(HISTORY_INDEX_SQL))
+      assert.ok(store.db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name=?").get(name));
     const migrated = migrateMessageReasoning(store, message.id);
     store.close();
     store = new Store(root);
