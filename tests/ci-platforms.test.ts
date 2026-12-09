@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { selectPlatforms } from '../.github/scripts/ci-platforms.mjs';
+import { selectTestFiles } from '../scripts/test.mjs';
+import { readdirSync } from 'node:fs';
 
 const repo = 'owner/loom';
 const [before, sha, head, merge, tree] = ['1', '2', '3', '4', '5'].map((c) => c.repeat(40));
@@ -84,4 +86,16 @@ test('direct pushes and incomplete, unrelated or stale PR results run the full m
     change(f);
     assert.deepEqual((await f.plan()).os, all);
   }
+});
+
+test('Linux shards partition the complete suite without omissions or duplicate tests', () => {
+  const names = readdirSync('tests');
+  for (const args of [[], ['--host-specific']]) {
+    const whole = selectTestFiles(names, args).files;
+    const shards = [1, 2, 3].flatMap((shard) => selectTestFiles(names, [...args, '--shard=' + shard + '/3']).files);
+    assert.equal(new Set(shards).size, shards.length);
+    assert.deepEqual(shards.sort(), whole);
+  }
+  for (const args of [['--shard=0/3'], ['--shard=4/3'], ['--shard=1/33'], ['--shard=1/2','--shard=2/2'], ['--unknown']])
+    assert.throws(() => selectTestFiles(names, args));
 });
