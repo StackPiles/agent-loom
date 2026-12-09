@@ -394,6 +394,9 @@ const Reasoning = memo(
     useLayoutEffect(() => {
       if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     }, [message.reasoning, expanded]);
+    if (message.reasoningExpiredAt) return (
+      <p className="reasoning-limit">{t('推論ログは保存期限により整理済みです。回答と実行履歴は保持されています。', 'Reasoning was removed by the retention policy. Answers and execution history are retained.')}</p>
+    );
     return (
       <div className="reasoning-panel-wrap">
       <details
@@ -454,6 +457,7 @@ const Reasoning = memo(
     previous.message.id === next.message.id &&
     previous.message.reasoning === next.message.reasoning &&
     previous.message.reasoningLength === next.message.reasoningLength &&
+    previous.message.reasoningExpiredAt === next.message.reasoningExpiredAt &&
     previous.message.reasoningStatus === next.message.reasoningStatus &&
     previous.message.reasoningTruncated === next.message.reasoningTruncated,
 );

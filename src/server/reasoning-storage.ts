@@ -36,6 +36,8 @@ export interface ReasoningIndex extends Scope {
   truncated: boolean;
   /** A completed display record has been considered for lossless compression. */
   compressedAt?: string;
+  /** Permanent tombstone; preserve identity and original stored length. */
+  expiredAt?: string;
 }
 
 interface ReasoningChunk extends Scope {
@@ -91,7 +93,9 @@ function readIndex(store: ReasoningReader, message: Message): ReasoningIndex | u
     index.preview.length > Math.min(index.length, REASONING_PREVIEW_UNITS) ||
     typeof index.truncated !== 'boolean' ||
     (index.compressedAt !== undefined &&
-      (typeof index.compressedAt !== 'string' || !Number.isFinite(Date.parse(index.compressedAt))))
+      (typeof index.compressedAt !== 'string' || !Number.isFinite(Date.parse(index.compressedAt)))) ||
+    (index.expiredAt !== undefined &&
+      (typeof index.expiredAt !== 'string' || !Number.isFinite(Date.parse(index.expiredAt)) || index.preview !== ''))
   )
     throw invalid();
   return index;
@@ -172,6 +176,7 @@ function writeDelta(
   index: ReasoningIndex,
   delta: string,
 ): ReasoningIndex {
+  if (index.expiredAt) throw new Error('Expired reasoning cannot receive new deltas.');
   if (!delta || index.truncated) return index;
   if (index.compressedAt) throw new Error('Compressed reasoning cannot receive new deltas.');
   let accepted = delta.slice(0, REASONING_MAX_UNITS - index.length);
@@ -286,7 +291,7 @@ export function compressStoredReasoning(
   return transaction(store, () => {
     const message = getMessage(store, messageId);
     const index = readIndex(store, message);
-    if (!index || index.compressedAt) return { chunks: 0, savedBytes: 0 };
+    if (!index || index.compressedAt || index.expiredAt) return { chunks: 0, savedBytes: 0 };
     if (message.status !== 'complete' || message.reasoningStatus !== 'complete' ||
         message.reasoningStorage !== 'chunks' || message.reasoning !== undefined)
       throw new Error('Only settled reasoning can be compressed.');
@@ -308,6 +313,36 @@ export function compressStoredReasoning(
     }
     store.put(REASONING_INDEX_KIND, { ...index, compressedAt });
     return { chunks, savedBytes };
+  });
+}
+
+/** Delete only verified private display chunks, retaining an explicit tombstone. */
+export function expireStoredReasoning(
+  store: Store,
+  messageId: string,
+  expiredAt = new Date().toISOString(),
+): { chunks: number; savedBytes: number } {
+  if (!Number.isFinite(Date.parse(expiredAt))) throw new RangeError('Invalid expiry time.');
+  return transaction(store, () => {
+    const message = getMessage(store, messageId);
+    const index = readIndex(store, message);
+    if (!index || index.expiredAt) return { chunks: 0, savedBytes: 0 };
+    if (message.status !== 'complete' || message.reasoningStatus !== 'complete' ||
+        message.reasoningStorage !== 'chunks' || message.reasoning !== undefined)
+      throw new Error('Only settled reasoning can expire.');
+    let chunks = 0;
+    let savedBytes = 0;
+    for (let ordinal = 0; ordinal * REASONING_CHUNK_UNITS < index.length; ordinal++) {
+      const record = readChunk(store, message, ordinal, index.length);
+      const saved = store.get<ReasoningChunk>(REASONING_CHUNK_KIND, record.id)!;
+      savedBytes += Buffer.byteLength(JSON.stringify(saved));
+      if (!store.remove(REASONING_CHUNK_KIND, record.id)) throw invalid();
+      chunks++;
+    }
+    const tombstone: ReasoningIndex = { ...index, preview: '', expiredAt };
+    savedBytes += Buffer.byteLength(JSON.stringify(index)) - Buffer.byteLength(JSON.stringify(tombstone));
+    store.put(REASONING_INDEX_KIND, tombstone);
+    return { chunks, savedBytes: Math.max(0, savedBytes) };
   });
 }
 
@@ -333,6 +368,10 @@ export function readStoredReasoningPage(
   const message = getMessage(store, messageId);
   const index = readIndex(store, message);
   if (!index) return undefined;
+  if (index.expiredAt)
+    throw Object.assign(new Error('Reasoning was removed by the retention policy.'), {
+      statusCode: 410, code: 'reasoning_expired',
+    });
   if (offset > index.length) throw new RangeError('Reasoning offset exceeds stored length.');
   const end = Math.min(index.length, offset + limit);
   const parts: string[] = [];
@@ -380,6 +419,7 @@ export function validateReasoningArchiveRecord(
   if (kind === REASONING_CHUNK_KIND) {
     const chunk = row as ReasoningChunk;
     if (
+      index.expiredAt !== undefined ||
       !Number.isSafeInteger(chunk.ordinal) ||
       chunk.ordinal < 0 ||
       chunk.ordinal >= Math.ceil(index.length / REASONING_CHUNK_UNITS) ||
@@ -390,6 +430,7 @@ export function validateReasoningArchiveRecord(
     return;
   }
   if (id !== message.id) throw invalid();
+  if (index.expiredAt) return;
   for (let ordinal = 0; ordinal * REASONING_CHUNK_UNITS < index.length; ordinal++) {
     readChunk(store, message, ordinal, index.length);
   }
@@ -445,7 +486,7 @@ export function projectMessageReasoning(
   message: Message,
   previewOnly: boolean,
 ): Message {
-  const { reasoningStorage, reasoningLength: _length, ...rest } = message;
+  const { reasoningStorage, reasoningLength: _length, reasoningExpiredAt: _expired, ...rest } = message;
   if (reasoningStorage !== 'chunks') {
     if (!previewOnly || (message.reasoning?.length ?? 0) <= REASONING_PREVIEW_UNITS)
       return rest;
@@ -457,6 +498,8 @@ export function projectMessageReasoning(
   }
   const index = readIndex(store, message);
   if (!index || message.reasoning !== undefined) throw invalid();
+  if (index.expiredAt)
+    return { ...rest, reasoningLength: index.length, reasoningExpiredAt: index.expiredAt, reasoningTruncated: index.truncated };
   if (previewOnly) {
     return {
       ...rest,

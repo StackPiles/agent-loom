@@ -38,6 +38,7 @@ import { BrowserSettings } from './BrowserSettings';
 import { DataTransferSettings } from './DataTransferSettings';
 import { UpdateSettings } from './UpdateSettings';
 import { StorageSettings } from './StorageSettings';
+import { TaskStorageSettings } from './TaskStorageSettings';
 import { DEFAULT_BROWSER_SETTINGS } from '../shared/browser';
 import { imageLimitSettings, imageLimitSettingsError } from '../shared/image-inputs';
 
@@ -1075,6 +1076,7 @@ export function SettingsPage() {
         </form>
         <UpdateSettings hasChanges={hasChanges} />
         <StorageSettings />
+        <TaskStorageSettings />
         <DataTransferSettings hasChanges={hasChanges} />
         <section className="settings-section">
           <div className="settings-section-heading">

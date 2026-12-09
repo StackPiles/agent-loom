@@ -12,6 +12,8 @@ import { createRuntime } from './runtime/index.js';
 import type { Runtime, RuntimeHost, RuntimeShutdownReason } from './runtime/contract.js';
 import { createScheduler } from './scheduler.js';
 import { registerRoutes } from './routes.js';
+import { createTaskStorage } from './task-storage.js';
+import { registerTaskStorageRoutes } from './task-storage-routes.js';
 import { registerWorkspacePickerRoutes, type NativeFolderPicker } from './native-folder.js';
 import {
   createAvatarGenerations,
@@ -91,6 +93,8 @@ export async function createApp(options: AppOptions) {
     startupCleanup.push(() => controller.shutdown('startup_failure'));
     const reasoningMigration = createReasoningMigration({ store, changed: controller.changed, isPaused: () => controller.closing || controller.maintenance || Boolean(options.dataTransfer?.maintenance) });
     startupCleanup.push(() => reasoningMigration.shutdown());
+    const taskStorage = createTaskStorage({ store, changed: controller.changed, isPaused: () => controller.closing || controller.maintenance || Boolean(options.dataTransfer?.maintenance) });
+    startupCleanup.push(() => taskStorage.shutdown());
     const imageStorage = createImageStorage({
       store,
       onChanged: controller.changed,
@@ -552,7 +556,8 @@ export async function createApp(options: AppOptions) {
     app.get('/api/bots/:id/browser', missingBrowserScope);
     app.post('/api/bots/:id/browser/connect', missingBrowserScope);
     app.delete('/api/bots/:id/browser/connect', missingBrowserScope);
-    registerRoutes(app, { store, controller, scheduler, roomDeletions });
+    registerRoutes(app, { store, controller, scheduler, roomDeletions, taskStorage });
+    registerTaskStorageRoutes(app, taskStorage);
     registerDataTransferRoutes(app, options.dataTransfer);
     registerImageTestRoutes(app, imageTests);
     registerImageStorageRoutes(app, imageStorage);
@@ -577,7 +582,10 @@ export async function createApp(options: AppOptions) {
     app.addHook('onReady', async () => {
       if (options.scheduler !== false && !updateMaintenance) scheduler.start();
       imageStorage.start();
-      if (options.scheduler !== false) reasoningMigration.start();
+      if (options.scheduler !== false) {
+        reasoningMigration.start();
+        taskStorage.start();
+      }
       app.log.info(
         { event: 'loom_started', version: VERSION, updateVerification: updateMaintenance },
         'Agent Loom server started.',
@@ -591,6 +599,7 @@ export async function createApp(options: AppOptions) {
       // retains the same concrete shutdown cause, even if cleanup takes time.
       controller.closing = true;
       reasoningMigration.shutdown();
+      taskStorage.shutdown();
       app.log.info(
         {
           event: 'loom_shutdown',

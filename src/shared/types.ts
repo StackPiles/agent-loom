@@ -215,6 +215,8 @@ export interface Message {
   reasoningStorage?: 'chunks';
   /** Public projection only: length of the retained full text, not the preview. */
   reasoningLength?: number;
+  /** Display-only reasoning was intentionally removed by the retention policy. */
+  reasoningExpiredAt?: string;
   reasoningStatus?: 'streaming' | 'complete' | 'interrupted';
   reasoningTruncated?: boolean;
   attachments?: GeneratedImage[];
@@ -272,6 +274,8 @@ export interface Task {
   archiveReason?: 'work_completed' | 'work_cancelled';
   /** An explicit restore keeps this task visible across automatic cleanup and restarts. */
   keepVisible?: boolean;
+  /** Owner protection for display reasoning; independent of task history visibility. */
+  keepReasoning?: boolean;
   inputTokens: number;
   outputTokens: number;
   /** Instructions actually read by this task, retained across pause and recovery. */

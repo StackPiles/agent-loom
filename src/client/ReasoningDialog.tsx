@@ -66,6 +66,7 @@ export function ReasoningDialog({
     let total = 0;
     let truncated = false;
     let ready = false;
+    let lastReadAt = 0;
     // On retry or reconnect start from zero rather than append to an uncertain
     // previous response. Only one request chain is alive for this message.
     setState(empty);
@@ -76,12 +77,13 @@ export function ReasoningDialog({
           !ready ||
           target.current.length > text.length ||
           target.current.truncated !== truncated ||
-          target.current.phase === 'streaming';
+          target.current.phase === 'streaming' || Date.now() - lastReadAt >= 60_000;
         if (needsRead) {
           let page: ReasoningPage;
           do {
             const offset = text.length;
             page = await fetchReasoningPage(message.id, offset, abort.signal);
+            lastReadAt = Date.now();
             if (abort.signal.aborted) return;
             if (!validPage(page, offset)) throw new Error('Invalid reasoning page');
             text += page.text;

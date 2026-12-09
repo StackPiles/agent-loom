@@ -37,6 +37,7 @@ import {
 } from '../shared/data-transfer.js';
 import { ACTIVE, VERSION } from './controller.js';
 import { validateReasoningArchiveRecord } from './reasoning-storage.js';
+import { isTaskStoragePolicy } from '../shared/task-storage.js';
 import type { Task } from '../shared/types.js';
 import { MAX_HANDOFF_LIMIT } from '../shared/handoffs.js';
 import { IMAGE_STORAGE_UNUSED_DAYS } from '../shared/image-storage.js';
@@ -1257,6 +1258,10 @@ export async function inspectArchiveDatabase(
         validateSettings(value, platform);
         settingsFound = true;
       }
+      if (row.kind === 'taskStorageSettings' && (row.id !== 'main' || !isTaskStoragePolicy(value)))
+        reject('The archive contains invalid task storage settings.');
+      if (row.kind === 'tasks' && value.keepReasoning !== undefined && typeof value.keepReasoning !== 'boolean')
+        reject('The archive contains invalid task reasoning protection.');
       if (row.kind === 'bots' && value.browser !== undefined) {
         const browser = value.browser;
         if (

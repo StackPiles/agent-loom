@@ -1,6 +1,7 @@
 import { readRoomHistoryPage, ROOM_HISTORY_PAGE_SIZE } from './room-history.js';
 import { assertRoomWritable } from './room-state.js';
 import { readMessageReasoningPage, REASONING_PAGE_MAX_UNITS } from './reasoning-storage.js';
+import type { TaskStorageService } from './task-storage.js';
 import type { RoomDeletionService } from './room-deletion.js';
 import type { FastifyInstance } from 'fastify';
 import { mkdirSync } from 'node:fs';
@@ -55,6 +56,7 @@ export interface RouteContext {
   controller: Controller;
   scheduler: ReturnType<typeof createScheduler>;
   roomDeletions: RoomDeletionService;
+  taskStorage: TaskStorageService;
 }
 export const short = z.string().trim().min(1).max(160);
 export const text = z.string().trim().min(1).max(32_000);
@@ -135,6 +137,7 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
       throw error;
     }
     if (!page) problem('No reasoning is available for this message.', 404);
+    context.taskStorage.touch(id);
     return page;
   });
   const activeTasks = () => store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status));
