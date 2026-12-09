@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
-import type { ServerEvent, Snapshot } from '../shared/types.js';
+import type { ServerEvent, Snapshot, SnapshotPatch } from '../shared/types.js';
 import { recordMemoryDiagnostic } from './memory-diagnostics.js';
 
 export const EVENT_STREAM_PENDING_BYTES = 4 * 1024 * 1024;
@@ -15,7 +15,7 @@ interface Limits {
 interface Client {
   response: ServerResponse;
   authorized: () => boolean;
-  protocol: 1 | 2;
+  protocol: 1 | 2 | 3;
   sender: BoundedSender;
   needsSnapshot: boolean;
 }
@@ -137,7 +137,8 @@ class BoundedSender {
 
 interface StreamHost {
   events: EventEmitter;
-  getSnapshot(): Snapshot;
+  getSnapshot(previewOnly?: boolean): Snapshot;
+  projectStatePatch?(patch: SnapshotPatch, previewOnly: boolean): SnapshotPatch;
 }
 
 /** Shared fan-out serializes each broadcast once, independent of tab count. */
@@ -160,7 +161,7 @@ export class EventStreams {
     };
   }
 
-  add(response: ServerResponse, authorized: () => boolean, protocol: 1 | 2) {
+  add(response: ServerResponse, authorized: () => boolean, protocol: 1 | 2 | 3) {
     const client = { response, authorized, protocol, needsSnapshot: false } as Client;
     client.sender = new BoundedSender(
       response,
@@ -216,7 +217,7 @@ export class EventStreams {
 
   private sendSnapshot(client: Client) {
     if (!client.authorized()) return client.sender.close();
-    client.sender.send(this.encode('snapshot', this.host.getSnapshot()));
+    client.sender.send(this.encode('snapshot', this.host.getSnapshot(client.protocol === 3)));
   }
 
   private broadcast = (type: ServerEvent['type'], data: ServerEvent['data']) => {
@@ -225,11 +226,26 @@ export class EventStreams {
         client.sender.close();
         return false;
       }
-      if (type === 'state_patch' && client.protocol !== 2) return false;
+      if (type === 'state_patch' && client.protocol === 1) return false;
+      if (type === 'message_reasoning_delta' && client.protocol === 3) return false;
       // Heartbeats are dispensable and must not consume a stalled queue.
       return type !== 'heartbeat' || client.sender.idle;
     });
     if (!clients.length) return;
+    if (type === 'state_patch' && this.host.projectStatePatch) {
+      // Encode only the projection(s) that have subscribers. Protocol 3 never
+      // pays the cost of reading a legacy client's full bounded prefix.
+      for (const protocol of [2, 3] as const) {
+        const group = clients.filter((client) => client.protocol === protocol);
+        if (!group.length) continue;
+        const frame = this.encode(
+          type,
+          this.host.projectStatePatch(data as SnapshotPatch, protocol === 3),
+        );
+        for (const client of group) client.sender.send(frame);
+      }
+      return;
+    }
     const frame = this.encode(type, data);
     for (const client of clients) client.sender.send(frame);
   };
@@ -252,14 +268,19 @@ export class EventStreams {
   private updateSubscriptions() {
     const any = this.clients.size > 0;
     const legacy = [...this.clients].some((client) => client.protocol === 1);
-    const patches = [...this.clients].some((client) => client.protocol === 2);
+    const patches = [...this.clients].some((client) => client.protocol !== 1);
     for (const type of [
       'message_delta',
       'message_reasoning_delta',
       'message_updated',
       'state_patch',
     ] as const) {
-      const wanted = type === 'state_patch' ? patches : any;
+      const wanted =
+        type === 'state_patch'
+          ? patches
+          : type === 'message_reasoning_delta'
+            ? [...this.clients].some((client) => client.protocol !== 3)
+            : any;
       const existing = this.forwards.get(type);
       if (wanted && !existing) {
         const forward = (data: ServerEvent['data']) => this.broadcast(type, data);
