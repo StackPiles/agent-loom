@@ -102,7 +102,7 @@ export default function App() {
     const streamAtStart = streamRevision.current;
     const request = ++refreshRevision.current;
     try {
-      const next = await api<Snapshot>('/state');
+      const next = await api<Snapshot>('/state?protocol=3');
       // A delayed snapshot must not rewind newer streamed text or task state.
       if (request === refreshRevision.current && streamAtStart === streamRevision.current)
         setData(next);
