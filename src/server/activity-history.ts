@@ -25,7 +25,7 @@ export function readActivityTaskPresence(store: Store): Record<string, true> {
   const result: Record<string, true> = Object.create(null);
   // The task expression index avoids loading individual historical tool details.
   const rows = store.db.prepare(
-    "SELECT DISTINCT json_extract(data,'$.taskId') AS taskId FROM objects WHERE kind='activities'",
+    "SELECT DISTINCT json_extract(data,'$.taskId') AS taskId FROM objects INDEXED BY objects_activity_task_created WHERE kind='activities'",
   ).iterate() as Iterable<{ taskId: string | null }>;
   for (const row of rows) if (typeof row.taskId === 'string') result[row.taskId] = true;
   return result;

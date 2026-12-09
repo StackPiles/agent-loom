@@ -79,7 +79,7 @@ test('browser snapshot bounds the live window and retains explicitly loaded olde
     assert.equal(initial.messages.length, 101);
     assert.equal(initial.browserHistory?.rooms.room_lounge?.total, 207);
     assert.equal(controller.getSnapshot().messages.length, 207);
-    assert.equal(initial.browserHistory?.taskRuns[task.id]?.length, 2);
+    assert.deepEqual(initial.browserHistory?.taskRuns[task.id]?.map((run) => run.id), ['old_active_1', 'old_active_2']);
     assert.ok(initial.messages.some(message => message.id === 'old_active_2'));
     const recent = chronologicalRoomMessages(initial, task.roomId, initial.messages);
     assert.equal(recent.length, 100);
@@ -214,7 +214,11 @@ test('scoped activity windows retain live work and retrieve exact historical run
     assert.equal(initial.tasks.find((item) => item.id === task.id)?.browserOutputLength, task.output.length);
     assert.equal(controller.getSnapshot().tasks.find((item) => item.id === task.id)?.output, task.output);
     assert.equal(controller.getBrowserSnapshot(false).tasks.find((item) => item.id === task.id)?.output, task.output);
-    const { readSavedTaskOutput } = await import('../src/server/task-output-history.js');
+    const { readSavedTaskOutput, projectBrowserTask, readBrowserTasks } = await import('../src/server/task-output-history.js');
+    assert.deepEqual(readBrowserTasks(store), store.list<Task>('tasks').map(projectBrowserTask));
+    assert.equal(store.get<Task>('tasks', task.id)?.output, task.output);
+    const { taskRunRefs } = await import('../src/server/room-history.js');
+    assert.deepEqual(initial.browserHistory?.taskRuns[task.id], taskRunRefs(store, task.id));
     assert.deepEqual(readSavedTaskOutput(store, task.id), { taskId: task.id, roomId: task.roomId, output: task.output });
     assert.equal(initial.activities.length, 61);
     assert.equal(initial.activities[0]?.id, 'a_live');

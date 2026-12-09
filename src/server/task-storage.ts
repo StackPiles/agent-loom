@@ -1,5 +1,6 @@
 import { ACTIVITY_DETAIL_KIND, compressActivityDetail, type StoredActivity } from './activity-storage.js';
 import type { Message, Room, Task, WorkItem } from '../shared/types.js';
+import { isTaskOutputMessage } from '../shared/message-context.js';
 import {
   DEFAULT_TASK_STORAGE_POLICY,
   isTaskStoragePolicy,
@@ -43,7 +44,7 @@ export function taskStoragePolicy(store: Store): TaskStoragePolicy {
 /** Fail closed when ownership, completion or durable execution evidence is uncertain. */
 function retentionBlock(store: Store, message: Message, task: Task | undefined): TaskStorageBlock | undefined {
   if (!task || task.id !== message.taskId || task.roomId !== message.roomId ||
-      message.authorType !== 'bot' || message.authorId !== task.botId)
+      !isTaskOutputMessage(message) || message.authorId !== task.botId)
     return 'unverified';
   if (message.status !== 'complete' || message.reasoningStatus !== 'complete') return 'unfinished';
   return taskRetentionBlock(store, task);
@@ -53,7 +54,7 @@ function taskRetentionBlock(store: Store, task: Task): TaskStorageBlock | undefi
   if (!task.rootTaskId) return 'unverified';
   const room = store.get<Room>('rooms', task.roomId);
   if (!room || room.deletion) return 'unverified';
-  if (task.keepReasoning) return 'protected';
+  if (task.keepReasoning || task.keepVisible) return 'protected';
   if (task.status !== 'completed' || task.contextHold ||
       !task.completedAt || !Number.isFinite(Date.parse(task.completedAt))) return 'unfinished';
   const root = store.get<Task>('tasks', task.rootTaskId);
@@ -65,7 +66,7 @@ function taskRetentionBlock(store: Store, task: Task): TaskStorageBlock | undefi
   const related = "SELECT id,data FROM objects WHERE kind='tasks' AND (id=? OR json_extract(data,'$.rootTaskId')=? OR (? IS NOT NULL AND json_extract(data,'$.workId')=?))";
   const args = [task.rootTaskId, task.rootTaskId, task.workId ?? null, task.workId ?? null] as const;
   const blocked = store.db.prepare(
-    'WITH related AS (' + related + ") SELECT 1 FROM related WHERE json_extract(data,'$.status') IS NOT 'completed' OR json_extract(data,'$.keepReasoning')=1 OR json_extract(data,'$.contextHold') IS NOT NULL LIMIT 1",
+    'WITH related AS (' + related + ") SELECT 1 FROM related WHERE json_extract(data,'$.status') IS NOT 'completed' OR json_extract(data,'$.keepReasoning')=1 OR json_extract(data,'$.keepVisible')=1 OR json_extract(data,'$.contextHold') IS NOT NULL LIMIT 1",
   ).get(...args);
   if (blocked) return 'related';
   const pending = store.db.prepare(
@@ -148,8 +149,12 @@ export function createTaskStorage(options: {
       return value;
     }
     value.canCompress = !index.compressedAt;
-    value.canDelete = age >= policy.deleteAfterDays * DAY;
-    if (!value.canDelete && !value.canCompress) value.block = 'recent';
+    // A pinned room keeps its display history. Reversible compression remains
+    // available; irreversible expiry requires an unpinned room.
+    const pinned = store.get<Room>('rooms', message.roomId)?.pinned === true;
+    value.canDelete = !pinned && age >= policy.deleteAfterDays * DAY;
+    if (pinned) value.block = 'pinned_room';
+    else if (!value.canDelete && !value.canCompress) value.block = 'recent';
     return value;
   }
   function scan(after: number, limit: number): { rowid: number; id: string }[] {
@@ -246,8 +251,8 @@ export function createTaskStorage(options: {
               const task = activity && store.get<Task>('tasks', activity.taskId);
               if (activity?.detailStorage === 'separate' && task &&
                   task.roomId === activity.roomId && task.botId === activity.botId &&
-                  !taskRetentionBlock(store, task) &&
-                  now - Date.parse(task.completedAt!) >= policy.compressAfterDays * DAY) {
+                  now - Date.parse(task.completedAt!) >= policy.compressAfterDays * DAY &&
+                  !taskRetentionBlock(store, task)) {
                 const result = compressActivityDetail(store, row.id, new Date(now).toISOString());
                 if (result.changed) return schedule(500);
               }

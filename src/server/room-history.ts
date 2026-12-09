@@ -12,10 +12,10 @@ import type {
 import { imageWithStorage } from './image-storage.js';
 import { projectMessageReasoning } from './reasoning-storage.js';
 import type { Store } from './store.js';
+import { MESSAGE_OUTPUT_INDEX, MESSAGE_OUTPUT_PREDICATE as OUTPUT_PREDICATE } from './history-index-schema.js';
 
 export const ROOM_HISTORY_PAGE_SIZE = 100;
 const ACTIVE = new Set(['queued', 'running', 'waiting_model', 'waiting_tool', 'awaiting_approval']);
-const OUTPUT_PREDICATE = "json_extract(data,'$.authorType')='bot' AND json_type(data,'$.targetUser') IS NOT 'true' AND coalesce(json_array_length(data,'$.targetBotIds'),0)=0";
 
 type Row = { data: string; created_at: string; rowid: number };
 
@@ -99,7 +99,7 @@ function asRef(row: RunRow): HistoryRunRef {
 function allRunRefs(store: Store): Record<string, HistoryRunRef[]> {
   const result: Record<string, HistoryRunRef[]> = Object.create(null);
   const rows = store.db.prepare(
-    "SELECT id,json_extract(data,'$.taskId') AS taskId,json_extract(data,'$.createdAt') AS createdAt FROM objects WHERE kind='messages' AND json_type(data,'$.taskId')='text' AND " + OUTPUT_PREDICATE + " ORDER BY created_at,rowid",
+    "SELECT id,json_extract(data,'$.taskId') AS taskId,json_extract(data,'$.createdAt') AS createdAt FROM objects INDEXED BY " + MESSAGE_OUTPUT_INDEX + " WHERE kind='messages' AND json_type(data,'$.taskId')='text' AND " + OUTPUT_PREDICATE + " ORDER BY created_at,rowid",
   ).iterate() as Iterable<RunRow>;
   for (const row of rows) if (row.taskId) (result[row.taskId] ??= []).push(asRef(row));
   return result;
@@ -107,7 +107,7 @@ function allRunRefs(store: Store): Record<string, HistoryRunRef[]> {
 
 export function taskRunRefs(store: Store, taskId: string): HistoryRunRef[] {
   const rows = store.db.prepare(
-    "SELECT id,json_extract(data,'$.taskId') AS taskId,json_extract(data,'$.createdAt') AS createdAt FROM objects WHERE kind='messages' AND json_extract(data,'$.taskId')=? AND " + OUTPUT_PREDICATE + " ORDER BY created_at,rowid",
+    "SELECT id,json_extract(data,'$.taskId') AS taskId,json_extract(data,'$.createdAt') AS createdAt FROM objects INDEXED BY " + MESSAGE_OUTPUT_INDEX + " WHERE kind='messages' AND json_type(data,'$.taskId')='text' AND json_extract(data,'$.taskId')=? AND " + OUTPUT_PREDICATE + " ORDER BY created_at,rowid",
   ).all(taskId) as RunRow[];
   return rows.map(asRef);
 }

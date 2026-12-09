@@ -62,7 +62,7 @@ import { SnapshotChanges } from './snapshot-patches.js';
 import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
 import { projectActivityPreview, type StoredActivity } from './activity-storage.js';
 import { readBrowserActivityWindow, projectScopedActivityPatch, readActivityTaskPresence } from './activity-history.js';
-import { projectBrowserTask } from './task-output-history.js';
+import { projectBrowserTask, readBrowserTasks } from './task-output-history.js';
 import {
   appendStoredReasoning,
   getStoredReasoningIndex,
@@ -287,7 +287,7 @@ export class Controller implements RuntimeHost {
   getSnapshot(previewOnly = false, paged = false, scopedActivities = paged): Snapshot {
     const s = this.store;
     const rooms = s.list<Room>('rooms');
-    const tasks = s.list<Task>('tasks');
+    const tasks = paged && scopedActivities ? readBrowserTasks(s) : s.list<Task>('tasks');
     const history = paged ? readBrowserMessageHistory(s, rooms, tasks) : undefined;
     return {
       version: VERSION,
@@ -304,7 +304,7 @@ export class Controller implements RuntimeHost {
             }
           : projected;
       }),
-      tasks: scopedActivities && paged ? tasks.map(projectBrowserTask) : tasks,
+      tasks,
       taskInputs: listTaskInputs(s),
       activities: paged ? (scopedActivities ? readBrowserActivityWindow(s, rooms, tasks) : s.listRaw<StoredActivity>('activities').map(projectActivityPreview)) : s.list('activities'),
       approvals: s.list('approvals'),

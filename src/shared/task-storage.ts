@@ -22,7 +22,7 @@ export function isTaskStoragePolicy(value: unknown): value is TaskStoragePolicy 
     policy.deleteAfterDays! >= policy.compressAfterDays! && policy.deleteAfterDays! <= 3650;
 }
 
-export type TaskStorageBlock = 'unfinished' | 'protected' | 'related' | 'pending' | 'work' | 'recent' | 'viewing' | 'unverified' | 'expired';
+export type TaskStorageBlock = 'unfinished' | 'protected' | 'pinned_room' | 'related' | 'pending' | 'work' | 'recent' | 'viewing' | 'unverified' | 'expired';
 
 export interface TaskStorageItem {
   messageId: string;

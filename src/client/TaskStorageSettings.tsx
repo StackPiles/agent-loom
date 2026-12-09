@@ -47,6 +47,7 @@ export function TaskStorageSettings() {
   const blockedLabel = (item: TaskStorageItem) => {
     switch (item.block) {
       case 'protected': return t('保護済み', 'Protected');
+      case 'pinned_room': return t('固定ルーム（削除対象外）', 'Pinned room (protected from deletion)');
       case 'related': return t('関連タスク保護中', 'Related task protected');
       case 'unfinished': return t('未完了', 'Not settled');
       case 'pending': return t('未解決の処理あり', 'Unresolved operation');
@@ -103,7 +104,7 @@ export function TaskStorageSettings() {
               else void run(() => save(policy));
             }}>{t('保存ルールを保存', 'Save storage rules')}</Button>
           {!valid && <p role="alert">{t('日数は1〜3650の整数、削除日は圧縮日以降にしてください。', 'Enter whole days from 1 to 3650, with deletion no earlier than compression.')}</p>}
-          <p className="storage-notice">{t('日数はタスク完了時点から数えます。未完了・関連タスク・未解決処理・閲覧中・保護指定を確認します。SQLiteの空きページは再利用されます。', 'Age is measured from task completion. Unsettled tasks, related work, unresolved operations, recent readers and protected tasks are excluded. SQLite can reuse freed pages.')}</p>
+          <p className="storage-notice">{t('日数はタスク完了時点から数えます。未完了・関連タスク・未解決処理・閲覧中・保護指定を確認します。固定ルームのログは削除しません。SQLiteの空きページは再利用されます。', 'Age is measured from task completion. Unsettled tasks, related work, unresolved operations, recent readers and protected tasks are excluded. Pinned rooms are excluded from deletion. SQLite can reuse freed pages.')}</p>
         </div>}
         {page && <div className="storage-gallery">
           {page.items.map((item) => {
