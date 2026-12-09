@@ -78,7 +78,7 @@ test('legacy migration keeps exact text including unicode across chunk boundarie
     assert.equal(readAll(store, message.id), original);
     const stored = store.get<Message>('messages', message.id)!;
     const { reasoning: _retired, ...expected } = message;
-    assert.deepEqual(stored, expected);
+    assert.deepEqual(stored, { ...expected, reasoningStorage: 'chunks' });
     assert.equal(JSON.stringify(stored).includes('reasoning":"'), false);
     assert.deepEqual(migrateMessageReasoning(store, message.id), index);
     assert.deepEqual(appendStoredReasoning(store, message.id, 'new text after a gap'), index);
@@ -88,13 +88,13 @@ test('legacy migration keeps exact text including unicode across chunk boundarie
 test('new streaming writes affect bounded chunks, not the canonical message record', () =>
   withStore((store) => {
     const message = fixture(store, 'msg_live', { status: 'streaming', reasoningStatus: 'streaming' });
-    const before = JSON.stringify(store.get('messages', message.id));
     const first = 'x'.repeat(REASONING_CHUNK_UNITS - 1) + '\uD83D';
     const second = '\uDE00' + 'あ'.repeat(REASONING_CHUNK_UNITS + 5);
     const firstIndex = appendStoredReasoning(store, message.id, first);
     assert.ok(firstIndex);
     assert.equal(firstIndex.length, first.length);
     assert.equal(firstIndex.truncated, false);
+    const before = JSON.stringify(store.get('messages', message.id));
     const firstChunk = store.list<{ id: string; text: string }>(REASONING_CHUNK_KIND)[0]!;
     const changes: string[] = [];
     const stop = store.observeChanges(({ kind, id }) => changes.push(kind + ':' + id));
