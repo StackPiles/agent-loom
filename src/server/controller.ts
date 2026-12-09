@@ -16,6 +16,7 @@ import type {
   Skill,
   Settings,
   Snapshot,
+  SnapshotPatch,
   Task,
   TaskInputResult,
   WorkItem,
@@ -59,6 +60,13 @@ import { recoverLegacyUpdateWork } from './update-work-recovery.js';
 import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
 import {
+  appendStoredReasoning,
+  getStoredReasoningIndex,
+  projectMessageReasoning,
+  LEGACY_REASONING_LIMIT,
+  REASONING_MAX_UNITS,
+} from './reasoning-storage.js';
+import {
   normalizeMemory,
   normalizeSkill,
   type LearningActor,
@@ -77,7 +85,7 @@ export const ACTIVE = new Set<Task['status']>([
   'awaiting_approval',
 ]);
 export { VERSION };
-export const REASONING_CHAR_LIMIT = 64_000;
+export const REASONING_CHAR_LIMIT = LEGACY_REASONING_LIMIT;
 export function problem(message: string, statusCode = 400): never {
   throw Object.assign(new Error(message), { statusCode });
 }
@@ -88,6 +96,7 @@ export function required<T>(store: Store, kind: string, key: string): T {
 /** Persistence and UI events are independent of the model adapter. */
 export class Controller implements RuntimeHost {
   readonly events = new EventEmitter();
+  readonly reasoningStorageLimit = REASONING_MAX_UNITS;
   readonly dataDir: string;
   runtime?: Runtime;
   browser?: RuntimeHost['browser'];
@@ -219,21 +228,22 @@ export class Controller implements RuntimeHost {
     const account = this.store.get<ServiceAccount>('serviceAccounts', id);
     return account ? publicServiceAccount(this.store, account) : undefined;
   }
-  getSnapshot(): Snapshot {
+  getSnapshot(previewOnly = false): Snapshot {
     const s = this.store;
     return {
       version: VERSION,
       settings: s.settings(),
       bots: s.list('bots'),
       rooms: s.list('rooms'),
-      messages: s.list<Message>('messages').map((message) =>
-        message.attachments?.length
+      messages: s.list<Message>('messages').map((message) => {
+        const projected = projectMessageReasoning(s, message, previewOnly);
+        return projected.attachments?.length
           ? {
-              ...message,
-              attachments: message.attachments.map((image) => imageWithStorage(s, image)),
+              ...projected,
+              attachments: projected.attachments.map((image) => imageWithStorage(s, image)),
             }
-          : message,
-      ),
+          : projected;
+      }),
       tasks: s.list('tasks'),
       taskInputs: listTaskInputs(s),
       activities: s.list('activities'),
@@ -248,6 +258,23 @@ export class Controller implements RuntimeHost {
       serviceAccounts: listServiceAccounts(s),
       notifications: s.list('notifications'),
       queue: this.runtime?.queueState() ?? { active: 0, waiting: 0 },
+    };
+  }
+  /** Transform the committed message records for the receiving browser protocol. */
+  projectStatePatch(patch: SnapshotPatch, previewOnly: boolean): SnapshotPatch {
+    const messages = patch.collections.messages;
+    if (!messages) return patch;
+    return {
+      ...patch,
+      collections: {
+        ...patch.collections,
+        messages: {
+          ...messages,
+          upsert: messages.upsert.map((message) =>
+            projectMessageReasoning(this.store, message, previewOnly),
+          ),
+        },
+      },
     };
   }
   getSecrets() {
@@ -436,18 +463,29 @@ export class Controller implements RuntimeHost {
   appendReasoning(messageId: string, delta: string) {
     if (!delta) return;
     const message = required<Message>(this.store, 'messages', messageId);
-    const current = message.reasoning ?? '';
-    let accepted = delta.slice(0, Math.max(0, REASONING_CHAR_LIMIT - current.length));
-    if (accepted.length < delta.length && /[\uD800-\uDBFF]$/.test(accepted))
-      accepted = accepted.slice(0, -1);
-    const truncated = Boolean(message.reasoningTruncated || accepted.length < delta.length);
-    if (!accepted && message.reasoningTruncated) return;
-    this.store.patch<Message>('messages', messageId, {
-      reasoning: current + accepted,
-      reasoningStatus: 'streaming',
-      reasoningTruncated: truncated,
-    });
-    this.events.emit('message_reasoning_delta', { messageId, delta: accepted, truncated });
+    const previous = getStoredReasoningIndex(this.store, messageId);
+    const previousLength = previous?.length ?? message.reasoning?.length ?? 0;
+    const previousTruncated = previous?.truncated ?? Boolean(message.reasoningTruncated);
+    const index = appendStoredReasoning(this.store, messageId, delta);
+    if (!index || (previous && previous.length === index.length && previous.truncated === index.truncated))
+      return;
+    if (message.reasoningStatus !== 'streaming') {
+      this.store.patch<Message>('messages', messageId, { reasoningStatus: 'streaming' });
+    }
+    // The old wire protocol still receives its original bounded prefix. The
+    // modern client receives the absolute preview via the coalesced state patch.
+    if (this.events.listenerCount('message_reasoning_delta')) {
+      const legacyWasTruncated = previousTruncated || previousLength > LEGACY_REASONING_LIMIT;
+      let accepted = delta.slice(
+        0,
+        Math.max(0, Math.min(index.length, LEGACY_REASONING_LIMIT) - previousLength),
+      );
+      if (index.length > LEGACY_REASONING_LIMIT && /[\uD800-\uDBFF]$/.test(accepted))
+        accepted = accepted.slice(0, -1);
+      const truncated = index.truncated || index.length > LEGACY_REASONING_LIMIT;
+      if (!legacyWasTruncated && (accepted || truncated))
+        this.events.emit('message_reasoning_delta', { messageId, delta: accepted, truncated });
+    }
     this.changed();
   }
   updateMessage(messageId: string, patch: Partial<Message>) {
