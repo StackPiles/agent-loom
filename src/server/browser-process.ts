@@ -108,7 +108,9 @@ const defaults: DedicatedChromeDependencies = {
       targetFilter: (target: { type(): string }) => target.type() === 'browser',
     }),
   startupTimeoutMs: 20_000,
-  closeTimeoutMs: 1_500,
+  // Allow the normal browser close to flush its session and cookies before
+  // escalating to process signals. Successful closes still finish immediately.
+  closeTimeoutMs: 6_000,
 };
 
 function within<T>(
@@ -296,7 +298,9 @@ export async function startDedicatedChrome(
         '--no-default-browser-check',
         '--hide-crash-restore-bubble',
         '--disable-backgrounding-occluded-windows',
-        'about:blank',
+        // Restore only Chrome's own persistent profile session. Do not append
+        // a startup URL: that would create another tab on every acquisition.
+        '--restore-last-session',
       ];
       const child = dependencies.spawn(executable, args, {
         env: options.env,
