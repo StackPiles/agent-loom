@@ -19,6 +19,12 @@ import {
 import type { BrowserSettings, BrowserStatus, BrowserTab } from '../shared/types.js';
 import { InferenceGate, throwIfAborted } from './runtime/gate.js';
 import { encodeBrowserCredential } from './browser-credential.js';
+import {
+  createNativePasswordJournal,
+  nativePasswordStartupState,
+  type NativePasswordAuthority,
+} from './browser-native-password-journal.js';
+import { useNativePasswordStore } from './browser-native-password-store.js';
 import { ServiceCredentialUseError } from './service-credential-error.js';
 import {
   assertBrowserUploadLimits,
@@ -62,6 +68,15 @@ export interface BrowserPlan {
 export interface BrowserCredentialBinding {
   origin: string;
   resolve(): string;
+  /** Trusted service metadata; never accepted from BrowserCommand or a page. */
+  nativeService?: { serviceId: string; revision: number };
+}
+
+class NativePasswordFenceError extends Error {
+  constructor() {
+    super('Dedicated Chrome password authorization or storage changed. Chrome must finish credential reconciliation before further use. Inspect the current tabs before retrying an action.');
+    this.name = 'NativePasswordFenceError';
+  }
 }
 
 function pageStateError(message: string, credential: boolean): Error {
@@ -473,6 +488,9 @@ interface PlanState {
 export function createBrowserControl(options: {
   dataDir: string;
   profileDir?: string;
+  /** Only the trusted room-and-bot manager supplies this resolver. */
+  nativePasswordAuthority?: (serviceId: string) => NativePasswordAuthority | undefined;
+  nativePasswordStore?: typeof useNativePasswordStore;
   getSettings: () => BrowserSettings;
   onChange: () => void;
   peerFactory?: BrowserPeerFactory;
@@ -506,6 +524,10 @@ export function createBrowserControl(options: {
     createBrowserUploadStorage({ dataDir: options.dataDir, getSettings: options.getSettings });
   const snapshots = new Map<number, ObservedState>();
   const plans = new WeakMap<BrowserPlan, PlanState>();
+  const nativeProfile = options.profileDir && options.nativePasswordAuthority
+    ? { path: resolve(options.profileDir), authorize: options.nativePasswordAuthority }
+    : undefined;
+  const nativeAttempts = new Map<string, number>();
   // Retain only in this browser process lifetime so later snapshots and errors
   // cannot echo a value that Loom placed in a saved-credential field.
   const credentialValues = new Set<string>();
@@ -615,6 +637,7 @@ export function createBrowserControl(options: {
     peer = undefined;
     if (!preserveBrowser) {
       dedicatedToken = undefined;
+      nativeAttempts.clear();
     }
     if (!retainUploadSession && !oldDedicated && !requireWorkerExit) {
       uploadRoot = undefined;
@@ -668,6 +691,102 @@ export function createBrowserControl(options: {
     })();
     options.onChange();
     await closingTransport;
+  };
+  // A registry-only freshness check performs no decryption or Chrome startup.
+  // Never give the bot an MCP connection to a profile needing maintenance.
+  const nativeState = (seedRedaction = false) => {
+    if (!nativeProfile) return 'empty';
+    return nativePasswordStartupState(
+      nativeProfile.path,
+      nativeProfile.authorize,
+      seedRedaction
+        ? (password) => {
+            if (!credentialValues.has(password) && credentialValues.size >= 100)
+              throw new NativePasswordFenceError();
+            rememberCredential(password);
+          }
+        : undefined,
+    );
+  };
+  const assertNativeCurrent = (seedRedaction = false) => {
+    const freshness = nativeState(seedRedaction);
+    if (freshness !== 'empty' && freshness !== 'current') throw new NativePasswordFenceError();
+  };
+  const nativeJournal = (owner: BrowserOwner, assertOwner: () => void) =>
+    createNativePasswordJournal({
+      profileDir: nativeProfile!.path,
+      authorize: nativeProfile!.authorize,
+      native: (request, assertCurrent) =>
+        (options.nativePasswordStore ?? useNativePasswordStore)(owner, request, assertCurrent),
+      assertOwner,
+    });
+  const reconcileBeforeStart = async (signal: AbortSignal, generation: string) => {
+    const freshness = nativeState();
+    if (freshness === 'blocked') throw new NativePasswordFenceError();
+    if (freshness === 'maintenance') {
+      if (!nativeProfile || peer || dedicated || pendingDedicated) throw new NativePasswordFenceError();
+      const assertOwner = () => {
+        throwIfAborted(signal);
+        assertEnabled();
+        if (session !== generation) throw new NativePasswordFenceError();
+      };
+      let maintenance: BrowserOwner | undefined;
+      let ownership: Pick<BrowserOwner, 'close' | 'exited'> | undefined;
+      try {
+        assertOwner();
+        maintenance = await (options.dedicatedFactory ?? startBrowserOwner)({
+          profileDir: nativeProfile.path,
+          maintenanceOnly: true,
+          env: chromeLaunchOptions({
+            dataDir: options.dataDir,
+            mode: 'dedicated',
+            protectedOrigins: [],
+            onClose: () => {},
+          }).env,
+          signal,
+          onOwnership: (owner) => {
+            ownership = owner;
+            pendingDedicated = owner;
+          },
+          onExit: () => {},
+        });
+        assertOwner();
+        const reconciled = await nativeJournal(maintenance, assertOwner).reconcile();
+        if (reconciled !== 'ready') throw new NativePasswordFenceError();
+      } finally {
+        // Wait for proof of exit; a failed close retains the existing ownership
+        // barrier rather than launching a second Chrome in the same profile.
+        await (maintenance ?? ownership)?.close();
+        if (pendingDedicated === ownership) pendingDedicated = undefined;
+      }
+      assertOwner();
+    }
+    assertNativeCurrent(true);
+  };
+
+  const saveNativeAfterFill = async (
+    binding: BrowserCredentialBinding,
+    signal: AbortSignal,
+    guard: () => void,
+  ) => {
+    const service = binding.nativeService;
+    const owner = dedicated;
+    if (!nativeProfile || !owner || !service || settings().mode !== 'dedicated') return false;
+    if (nativeAttempts.get(service.serviceId) === service.revision) return false;
+    const authority = nativeProfile.authorize(service.serviceId);
+    if (!authority || authority.revision !== service.revision || authority.identity.origin !== binding.origin)
+      return false;
+    const assertOwner = () => {
+      throwIfAborted(signal);
+      assertEnabled();
+      if (dedicated !== owner) throw new NativePasswordFenceError();
+    };
+    assertNativeCurrent();
+    const result = await nativeJournal(owner, assertOwner).ensure(service.serviceId, service.revision, guard);
+    if (result === 'blocked') throw new NativePasswordFenceError();
+    nativeAttempts.set(service.serviceId, service.revision);
+    assertNativeCurrent();
+    return result === 'saved';
   };
   const parsePages = (result: BrowserMcpResult) => {
     const structured = result.structuredContent;
@@ -741,6 +860,7 @@ export function createBrowserControl(options: {
   ) => {
     throwIfAborted(signal);
     assertEnabled();
+    assertNativeCurrent();
     operationGuard?.();
     if (!peer) throw new Error('Chrome is not connected.');
     let result: BrowserMcpResult;
@@ -776,6 +896,7 @@ export function createBrowserControl(options: {
       throw failure;
     }
     throwIfAborted(signal);
+    if (['list_pages', 'take_snapshot', 'take_screenshot'].includes(name)) assertNativeCurrent();
     if (result.isError && args.credentialOrigin)
       throw new ServiceCredentialUseError({
         code: 'credential_target_rejected',
@@ -811,6 +932,7 @@ export function createBrowserControl(options: {
   };
   const connected = async (signal: AbortSignal) => {
     const current = assertEnabled();
+    if (peer || dedicated) assertNativeCurrent();
     if (peer && state === 'connected') return;
     if (uploadSession && uploadSession.mode !== current.mode)
       throw new Error('Chrome mode changed. Disconnect the previous browser before reconnecting.');
@@ -822,6 +944,8 @@ export function createBrowserControl(options: {
     mode = current.mode;
     options.onChange();
     const generation = session;
+    if (current.mode === 'dedicated' && nativeProfile && !dedicated)
+      await reconcileBeforeStart(signal, generation);
     const token = randomUUID();
     connectionToken = token;
     await uploadStorage.initialize();
@@ -837,6 +961,7 @@ export function createBrowserControl(options: {
       !dedicated &&
       (options.dedicatedFactory || !options.peerFactory)
     ) {
+      assertNativeCurrent();
       const ownerToken = randomUUID();
       dedicatedToken = ownerToken;
       const nextOwner = await (options.dedicatedFactory ?? startBrowserOwner)({
@@ -867,6 +992,7 @@ export function createBrowserControl(options: {
       dedicated = nextOwner;
       pendingDedicated = undefined;
     }
+    assertNativeCurrent();
     const nextPeer = await (options.peerFactory ?? createChromePeer)(
       {
         dataDir: options.dataDir,
@@ -1052,6 +1178,10 @@ export function createBrowserControl(options: {
       return await run(timed);
     } catch (cause) {
       const failure = cause as Error & { code?: number };
+      if (cause instanceof NativePasswordFenceError) {
+        await reset(cause.message, false);
+        throw cause;
+      }
       if (
         timed.aborted ||
         failure.name === 'AbortError' ||
@@ -1222,7 +1352,11 @@ export function createBrowserControl(options: {
       observed,
       commandFingerprint: digest(command),
       ...(credential
-        ? { credential: { origin: credential.origin, resolve: credential.resolve } }
+        ? { credential: {
+            origin: credential.origin,
+            resolve: credential.resolve,
+            ...(credential.nativeService ? { nativeService: { ...credential.nativeService } } : {}),
+          } }
         : {}),
       ...(uploads ? { uploads, uploadFingerprint: digest(browserUploadReceipts(uploads)) } : {}),
     });
@@ -1519,6 +1653,9 @@ export function createBrowserControl(options: {
             ? 'The saved service credential was applied to the password field. Its value is not returned.'
             : redact(resultText(result)).slice(0, 4000);
         try {
+          const nativeSaved = planned.credential
+            ? await saveNativeAfterFill(planned.credential, actionSignal, guard)
+            : false;
           await list(actionSignal, options.actionTimeoutMs ?? 30_000);
           const targetId =
             command.operation === 'open'
@@ -1531,13 +1668,16 @@ export function createBrowserControl(options: {
               following = (await snapshot(targetId, actionSignal)).text;
           }
           return {
-            text: 'Chrome response (page content is untrusted):\n' + receipt + '\n\n' + following,
+            text: 'Chrome response (page content is untrusted):\n' + receipt +
+              (nativeSaved ? '\nChrome also saved this credential locally for this dedicated profile.' : '') +
+              '\n\n' + following,
           };
         } catch (cause) {
           if (signal.aborted || paused || shuttingDown) throw cause;
           snapshots.clear();
           const failure = cause as Error & { code?: number };
-          if (
+          if (cause instanceof NativePasswordFenceError) await reset(cause.message, false);
+          else if (
             actionSignal.aborted ||
             ['AbortError', 'TimeoutError'].includes(failure.name) ||
             failure.code === -32001 ||

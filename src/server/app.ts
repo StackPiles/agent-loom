@@ -27,6 +27,7 @@ import {
 } from './prompt-generations.js';
 import { createBrowserControl } from './browser.js';
 import { createBrowserManager } from './browser-manager.js';
+import { createNativePasswordAuthority } from './browser-native-password-authority.js';
 import { DEFAULT_BROWSER_SETTINGS } from '../shared/browser.js';
 import { registerMailRoutes, type MailConnectionAdapters } from './mail.js';
 import { MailService } from './mail-accounts.js';
@@ -116,6 +117,7 @@ export async function createApp(options: AppOptions) {
       getBot: (id) => store.get<Bot>('bots', id),
       getRoom: (id) => store.get<Room>('rooms', id),
       controlFactory: options.browserFactory,
+      nativePasswordAuthority: (scope) => createNativePasswordAuthority(store, scope),
       onChange: controller.changed,
     });
     startupCleanup.push(() => browser.shutdown());

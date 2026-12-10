@@ -29,6 +29,8 @@ export interface DedicatedChrome {
 export type DedicatedChromeProcess = DedicatedChrome;
 export interface DedicatedChromeOptions {
   profileDir: string;
+  /** Internal maintenance only: do not restore or open any web page at startup. */
+  maintenanceOnly?: boolean;
   /** The same narrow desktop/locale environment used for the MCP process. */
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -326,7 +328,9 @@ export async function startDedicatedChrome(
         '--disable-backgrounding-occluded-windows',
         // An empty profile must retain the known-working blank-page startup.
         // Only an existing session gets the native restore flag, with no extra URL.
-        restoreSession ? '--restore-last-session' : 'about:blank',
+        ...(options.maintenanceOnly
+          ? ['--no-startup-window', '--profile-directory=Default']
+          : [restoreSession ? '--restore-last-session' : 'about:blank']),
       ];
       const child = dependencies.spawn(executable, args, {
         env: options.env,

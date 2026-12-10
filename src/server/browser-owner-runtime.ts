@@ -15,6 +15,7 @@ type OwnerHost = {
 /** Separate from the executable so parent-loss/startup races are testable. */
 export async function runBrowserOwner(options: {
   profileDir: string;
+  maintenanceOnly?: boolean;
   env: NodeJS.ProcessEnv;
   host: OwnerHost;
   startChrome?: typeof startDedicatedChrome;
@@ -65,6 +66,7 @@ export async function runBrowserOwner(options: {
   });
   starting = (options.startChrome ?? startDedicatedChrome)({
     profileDir: options.profileDir,
+    ...(options.maintenanceOnly ? { maintenanceOnly: true } : {}),
     env: options.env,
     signal: lifetime.signal,
     onSpawn: (spawned) => {

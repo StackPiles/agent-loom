@@ -11,6 +11,7 @@ export interface BrowserOwner {
 }
 export interface BrowserOwnerOptions {
   profileDir: string;
+  maintenanceOnly?: boolean;
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   onExit(): void;
@@ -79,7 +80,11 @@ export async function startBrowserOwner(
     process.execPath,
     [...(source ? ['--import', pathToFileURL(require.resolve('tsx')).href] : []), entrypoint],
     {
-      env: { ...options.env, LOOM_BROWSER_OWNER_PROFILE: options.profileDir },
+      env: {
+        ...options.env,
+        LOOM_BROWSER_OWNER_PROFILE: options.profileDir,
+        LOOM_BROWSER_OWNER_MAINTENANCE: options.maintenanceOnly ? '1' : '0',
+      },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       shell: false,
       windowsHide: true,
