@@ -13,6 +13,7 @@ import { createNativePasswordAuthority } from '../src/server/browser-native-pass
 import {
   createNativePasswordJournal,
   NATIVE_PASSWORD_JOURNAL_FILE,
+  nativePasswordStartupState,
 } from '../src/server/browser-native-password-journal.js';
 import type {
   NativePasswordReceipt,
@@ -1108,11 +1109,13 @@ test('native credential journal persists only ownership metadata, reconciles rev
     profileDir, authorize, native, assertOwner() {},
   });
   let journal = openJournal();
+  assert.equal(nativePasswordStartupState(profileDir, authorize), 'empty');
   const allowed = () => {};
   assert.equal(await journal.ensure(account.id, account.revision, allowed), 'saved');
   assert.equal(lastPasswordMatches, true);
   assert.equal(createCount, 1);
   const readsAfterSave = secretReads.mock.calls.length;
+  assert.equal(nativePasswordStartupState(profileDir, authorize), 'current');
   journal = openJournal(); // reopen persisted metadata instead of an in-memory map
   assert.equal(await journal.reconcile(), 'ready');
   assert.equal(await journal.ensure(account.id, account.revision, allowed), 'ready');
@@ -1129,6 +1132,7 @@ test('native credential journal persists only ownership metadata, reconciles rev
       expectedRevision: account.revision, credential: rotatedPassword }),
     account.id,
   );
+  assert.equal(nativePasswordStartupState(profileDir, authorize), 'maintenance');
   assert.equal(await journal.ensure(account.id, oldRevision, allowed), 'skipped');
   assert.equal(removeCount, 1);
   assert.equal(await journal.ensure(account.id, account.revision, allowed), 'saved');
@@ -1141,6 +1145,7 @@ test('native credential journal persists only ownership metadata, reconciles rev
     account.id,
   );
   assert.equal(authorize(account.id), undefined);
+  assert.equal(nativePasswordStartupState(profileDir, authorize), 'maintenance');
   assert.equal(await journal.reconcile(), 'ready');
   assert.equal(removeCount, 2);
   assert.deepEqual([...entries.values()], [independent]);
@@ -1165,6 +1170,7 @@ test('native credential journal persists only ownership metadata, reconciles rev
   loseReceipt = true;
   assert.equal(await journal.ensure(account.id, account.revision, allowed), 'blocked');
   const countAtFailure = createCount;
+  assert.equal(nativePasswordStartupState(profileDir, authorize), 'maintenance');
   journal = openJournal();
   assert.equal(await journal.reconcile(), 'blocked');
   assert.equal(await journal.ensure(account.id, account.revision, allowed), 'blocked');
