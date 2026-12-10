@@ -119,6 +119,8 @@ test('ordinary Chrome startup uses the persistent profile and exact owned endpoi
   assert.ok(launch.args.includes('--user-data-dir=' + (await realpath(f.options.profileDir))));
   assert.ok(launch.args.includes('--remote-debugging-port=32101'));
   assert.ok(launch.args.includes('--remote-debugging-address=127.0.0.1'));
+  assert.ok(launch.args.includes('--restore-last-session'));
+  assert.ok(!launch.args.includes('about:blank'));
   assert.ok(
     !launch.args.some((arg) =>
       /enable-automation|remote-debugging-pipe|remote-debugging-port=0|headless|no-sandbox|disable-blink-features/.test(
