@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { botBrowserMode, DEFAULT_BROWSER_SETTINGS } from '../shared/browser.js';
 import type { Bot, BrowserSettings, BrowserStatus, Room } from '../shared/types.js';
 import { createBrowserControl, type BrowserControl } from './browser.js';
+import type { NativePasswordAuthority } from './browser-native-password-journal.js';
 import { createBrowserUploadStorage } from './browser-upload-storage.js';
 import { abortError, throwIfAborted } from './runtime/gate.js';
 
@@ -55,6 +56,7 @@ export function createBrowserManager(options: {
   getRoom: (id: string) => Room | undefined;
   onChange: () => void;
   controlFactory?: typeof createBrowserControl;
+  nativePasswordAuthority?: (scope: { botId: string; roomId: string }) => (serviceId: string) => NativePasswordAuthority | undefined;
 }) {
   const entries = new Map<string, Entry>();
   const occupied = new Set<Entry>();
@@ -103,6 +105,7 @@ export function createBrowserManager(options: {
         ...(scope === undefined
           ? {}
           : {
+              nativePasswordAuthority: options.nativePasswordAuthority?.(scope),
               // Archive identifiers and model arguments never become filesystem paths.
               profileDir: join(
                 resolve(options.dataDir),
