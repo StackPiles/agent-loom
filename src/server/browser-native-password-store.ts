@@ -30,6 +30,7 @@ interface NativeEntry {
 }
 interface NativeApi {
   getSavedPasswordList(): Promise<NativeEntry[]>;
+  getPasswordExceptionList(): Promise<Array<{ urls: { signonRealm: string } }>>;
   addPassword(options: {
     url: string;
     username: string;
@@ -91,8 +92,13 @@ function validIdentity(identity: Identity): boolean {
  */
 async function nativeOperation(request: NativeRequest): Promise<NativeResult> {
   if (location.href !== 'chrome://password-manager/passwords') return { status: 'unavailable' };
-  const api = (globalThis as unknown as { chrome?: { passwordsPrivate?: NativeApi } }).chrome
-    ?.passwordsPrivate;
+  const chrome = (globalThis as unknown as {
+    chrome?: {
+      passwordsPrivate?: NativeApi;
+      settingsPrivate?: { getPref(name: string): Promise<{ value: unknown }> };
+    };
+  }).chrome;
+  const api = chrome?.passwordsPrivate;
   if (
     !api ||
     typeof api.getSavedPasswordList !== 'function' ||
@@ -166,6 +172,19 @@ async function nativeOperation(request: NativeRequest): Promise<NativeResult> {
   if (entries.length) return { status: 'conflict' };
   if (typeof request.password !== 'string' || !request.password)
     return { status: 'unavailable' };
+  // Adding through the native management API can remove a site blocklist
+  // exception. Respect the user's saving preference and exceptions instead.
+  if (
+    typeof chrome?.settingsPrivate?.getPref !== 'function' ||
+    typeof api.getPasswordExceptionList !== 'function'
+  )
+    return { status: 'unavailable' };
+  const preference = await chrome.settingsPrivate.getPref('credentials_enable_service');
+  const exceptions = await api.getPasswordExceptionList();
+  if (preference?.value !== true || !Array.isArray(exceptions))
+    return { status: 'unavailable' };
+  if (exceptions.some((entry) => entry.urls?.signonRealm === realm))
+    return { status: 'conflict' };
   try {
     await api.addPassword({
       url: realm,
