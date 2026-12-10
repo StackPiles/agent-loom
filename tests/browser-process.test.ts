@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -119,8 +119,8 @@ test('ordinary Chrome startup uses the persistent profile and exact owned endpoi
   assert.ok(launch.args.includes('--user-data-dir=' + (await realpath(f.options.profileDir))));
   assert.ok(launch.args.includes('--remote-debugging-port=32101'));
   assert.ok(launch.args.includes('--remote-debugging-address=127.0.0.1'));
-  assert.ok(launch.args.includes('--restore-last-session'));
-  assert.ok(!launch.args.includes('about:blank'));
+  assert.ok(launch.args.includes('about:blank'));
+  assert.ok(!launch.args.includes('--restore-last-session'));
   assert.ok(
     !launch.args.some((arg) =>
       /enable-automation|remote-debugging-pipe|remote-debugging-port=0|headless|no-sandbox|disable-blink-features/.test(
@@ -139,9 +139,15 @@ test('ordinary Chrome startup uses the persistent profile and exact owned endpoi
   await owned.exited;
   assert.deepEqual(f.closes, [1001]);
   assert.deepEqual(f.children[0].signals, []);
+  // The fake child does not write Chrome session files itself.
+  const sessions = join(f.options.profileDir, 'Default', 'Sessions');
+  await mkdir(sessions, { recursive: true });
+  await writeFile(join(sessions, 'Session_123'), 'synthetic session');
   const reopened = await startDedicatedChrome(f.options, f.dependencies);
   await reopened.close();
   assert.equal(f.launches.length, 2);
+  assert.ok(f.launches[1].args.includes('--restore-last-session'));
+  assert.ok(!f.launches[1].args.includes('about:blank'));
 });
 
 test('concurrent starts cannot use the same persistent profile and an unexpected exit releases it', async (t) => {
