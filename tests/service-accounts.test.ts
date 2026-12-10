@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/server/store.js';
@@ -9,6 +9,16 @@ import type { ServiceAccountInput } from '../src/shared/service-accounts.js';
 import type { Bot, Room } from '../src/shared/types.js';
 import type { ToolContext } from '../src/server/runtime/contract.js';
 import { prepareServiceBrowserCredential } from '../src/server/runtime/service-browser.js';
+import { createNativePasswordAuthority } from '../src/server/browser-native-password-authority.js';
+import {
+  createNativePasswordJournal,
+  NATIVE_PASSWORD_JOURNAL_FILE,
+} from '../src/server/browser-native-password-journal.js';
+import type {
+  NativePasswordReceipt,
+  NativePasswordRequest,
+  NativePasswordResult,
+} from '../src/server/browser-native-password-store.js';
 import {
   detachServiceAccounts,
   getServiceAccount,
@@ -1029,4 +1039,140 @@ test('same-room metadata edits retain stale mail links while new links and grant
   assert.equal(cleared.mailAccountId, null);
   assert.equal(cleared.revision, service.revision + 3);
   assert.equal(store.secret(`service.${service.id}.credential`), 'stale-link-secret');
+});
+
+
+test('native credential journal persists only ownership metadata, reconciles revisions and room shares, and never adopts an uncertain entry', async (t) => {
+  const store = await fixture(t);
+  const profileDir = join(store.dataDir, 'synthetic-native-profile');
+  await mkdir(profileDir, { mode: 0o700 });
+  const scope = { botId: 'bot_nova', roomId: 'room_lounge' };
+  const originalPassword = 'journal-fixture-original-password';
+  const rotatedPassword = 'journal-fixture-rotated-password';
+  let account = saveServiceAccount(
+    store,
+    serviceInput({ roomId: scope.roomId, sharedBotIds: [scope.botId], credential: originalPassword }),
+  );
+  const secretReads = t.mock.method(store, 'secret', store.secret.bind(store));
+  const authorize = createNativePasswordAuthority(store, scope);
+  assert.ok(authorize(account.id));
+  assert.equal(secretReads.mock.calls.length, 0);
+  assert.equal(createNativePasswordAuthority(store, { ...scope, roomId: 'missing' })(account.id), undefined);
+
+  // Model the native boundary without recording any actual secret in journal receipts.
+  const entries = new Map<string, NativePasswordReceipt>();
+  const independent = { origin: 'https://unrelated.example', username: 'other', creationTime: 1 };
+  entries.set(JSON.stringify([independent.origin, independent.username]), independent);
+  let sequence = 10;
+  let createCount = 0;
+  let removeCount = 0;
+  let loseReceipt = false;
+  let revokeDuringSave = false;
+  let lastPasswordMatches = false;
+  const native = async (
+    request: NativePasswordRequest,
+    assertCurrent: () => void,
+  ): Promise<NativePasswordResult> => {
+    assertCurrent();
+    const { identity, receipt } = request;
+    const key = JSON.stringify([identity.origin, identity.username]);
+    const found = entries.get(key);
+    const owned = found && receipt && found.creationTime === receipt.creationTime &&
+      found.origin === receipt.origin && found.username === receipt.username;
+    if (request.kind === 'inspect') {
+      if (!found) return { status: 'absent' };
+      return owned ? { status: 'present', receipt: found } : { status: 'conflict' };
+    }
+    if (request.kind === 'remove') {
+      if (!found) return { status: 'absent' };
+      if (!owned) return { status: 'conflict' };
+      entries.delete(key);
+      removeCount++;
+      return { status: 'removed', receipt: found };
+    }
+    if (found) return { status: 'conflict' };
+    createCount++;
+    lastPasswordMatches = request.password === (createCount === 1 ? originalPassword : rotatedPassword);
+    const created = { ...identity, creationTime: ++sequence };
+    entries.set(key, created);
+    if (revokeDuringSave) {
+      account = saveServiceAccount(
+        store,
+        serviceInput({ roomId: scope.roomId, sharedBotIds: [], expectedRevision: account.revision }),
+        account.id,
+      );
+    }
+    return loseReceipt ? { status: 'uncertain' } : { status: 'created', receipt: created };
+  };
+  const openJournal = () => createNativePasswordJournal({
+    profileDir, authorize, native, assertOwner() {},
+  });
+  let journal = openJournal();
+  const allowed = () => {};
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'saved');
+  assert.equal(lastPasswordMatches, true);
+  assert.equal(createCount, 1);
+  const readsAfterSave = secretReads.mock.calls.length;
+  journal = openJournal(); // reopen persisted metadata instead of an in-memory map
+  assert.equal(await journal.reconcile(), 'ready');
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'ready');
+  assert.equal(secretReads.mock.calls.length, readsAfterSave);
+  assert.equal(createCount, 1);
+  const bytes = await readFile(join(profileDir, NATIVE_PASSWORD_JOURNAL_FILE));
+  assert.ok(!bytes.includes(Buffer.from(originalPassword)));
+  assert.ok(!bytes.includes(Buffer.from(rotatedPassword)));
+
+  const oldRevision = account.revision;
+  account = saveServiceAccount(
+    store,
+    serviceInput({ roomId: scope.roomId, sharedBotIds: [scope.botId],
+      expectedRevision: account.revision, credential: rotatedPassword }),
+    account.id,
+  );
+  assert.equal(await journal.ensure(account.id, oldRevision, allowed), 'skipped');
+  assert.equal(removeCount, 1);
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'saved');
+  assert.equal(lastPasswordMatches, true);
+  assert.equal(createCount, 2);
+
+  account = saveServiceAccount(
+    store,
+    serviceInput({ roomId: scope.roomId, sharedBotIds: [], expectedRevision: account.revision }),
+    account.id,
+  );
+  assert.equal(authorize(account.id), undefined);
+  assert.equal(await journal.reconcile(), 'ready');
+  assert.equal(removeCount, 2);
+  assert.deepEqual([...entries.values()], [independent]);
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'skipped');
+
+  account = saveServiceAccount(
+    store,
+    serviceInput({ roomId: scope.roomId, sharedBotIds: [scope.botId], expectedRevision: account.revision }),
+    account.id,
+  );
+  revokeDuringSave = true;
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'skipped');
+  assert.equal(removeCount, 3, 'receipt must be persisted and revoked entry removed even after an in-flight change');
+  assert.deepEqual([...entries.values()], [independent]);
+  revokeDuringSave = false;
+
+  account = saveServiceAccount(
+    store,
+    serviceInput({ roomId: scope.roomId, sharedBotIds: [scope.botId], expectedRevision: account.revision }),
+    account.id,
+  );
+  loseReceipt = true;
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'blocked');
+  const countAtFailure = createCount;
+  journal = openJournal();
+  assert.equal(await journal.reconcile(), 'blocked');
+  assert.equal(await journal.ensure(account.id, account.revision, allowed), 'blocked');
+  assert.equal(createCount, countAtFailure, 'do not repeat an ambiguous creation');
+  assert.equal(removeCount, 3, 'do not delete an entry without a receipt');
+  // Once an owner independently resolves the ambiguous entry, recovery can
+  // clear the pending intent without ever adopting or deleting it.
+  entries.delete(JSON.stringify(['https://service.example', account.login]));
+  assert.equal(await journal.reconcile(), 'ready');
+  assert.deepEqual([...entries.values()], [independent]);
 });
