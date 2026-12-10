@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -239,6 +239,26 @@ function observeEndpoint(child: OwnedChromeProcess, port: number) {
   };
 }
 
+/** Only inspect native session file names, never their URLs or contents. */
+async function hasChromeSession(profile: string): Promise<boolean> {
+  const directory = join(profile, 'Default');
+  try {
+    const entries = await readdir(join(directory, 'Sessions'), { withFileTypes: true });
+    if (entries.some((entry) => entry.isFile() && /^Session_\d+$/.test(entry.name))) return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  // Older Chrome profiles used these names instead of the Sessions directory.
+  for (const name of ['Last Session', 'Current Session']) {
+    try {
+      if ((await stat(join(directory, name))).isFile()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return false;
+}
+
 /**
  * Start the installed normal Chrome, then attach only to that exact process.
  * The caller (the MCP wrapper) owns shutdown on stdio EOF and termination.
@@ -265,6 +285,12 @@ export async function startDedicatedChrome(
   const deadline = Date.now() + dependencies.startupTimeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   try {
+    const restoreSession = await within(
+      hasChromeSession(profile),
+      remaining(),
+      'Checking for a saved Chrome session timed out.',
+      options.signal,
+    );
     let executable: string;
     try {
       executable = await within(
@@ -298,9 +324,9 @@ export async function startDedicatedChrome(
         '--no-default-browser-check',
         '--hide-crash-restore-bubble',
         '--disable-backgrounding-occluded-windows',
-        // Restore only Chrome's own persistent profile session. Do not append
-        // a startup URL: that would create another tab on every acquisition.
-        '--restore-last-session',
+        // An empty profile must retain the known-working blank-page startup.
+        // Only an existing session gets the native restore flag, with no extra URL.
+        restoreSession ? '--restore-last-session' : 'about:blank',
       ];
       const child = dependencies.spawn(executable, args, {
         env: options.env,
