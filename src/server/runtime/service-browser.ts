@@ -114,6 +114,7 @@ export function prepareServiceBrowserCredential(
     },
     binding: {
       origin,
+      nativeService: { serviceId, revision },
       resolve: () => {
         current();
         try {
