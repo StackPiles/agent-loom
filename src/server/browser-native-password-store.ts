@@ -232,14 +232,14 @@ export async function useNativePasswordStore(
         processInfo?: Array<{ type?: string; id?: number }>;
       };
       const pids = info.processInfo?.filter((entry) => entry.type === 'browser') ?? [];
-      if (pids.length !== 1 || pids[0].id !== owner.pid) return { status: 'unavailable' };
+      if (pids.length !== 1 || pids[0].id !== owner.pid) throw new Error('Unexpected owner.');
     } finally {
       await session.detach().catch(() => {});
     }
     assertCurrent();
     page = await browser.newPage();
     await page.goto(MANAGER_URL, { waitUntil: 'domcontentloaded', timeout: PROTOCOL_TIMEOUT });
-    if (page.url() !== MANAGER_URL) return { status: 'unavailable' };
+    if (page.url() !== MANAGER_URL) throw new Error('Unexpected native page.');
     assertCurrent();
     issued = request.kind !== 'inspect';
     result = await page.evaluate(nativeOperation, request);
