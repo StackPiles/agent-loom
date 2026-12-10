@@ -202,6 +202,16 @@ try {
   assert.equal((await native(request, () => { throw new Error('Revoked'); })).status, 'unavailable');
   assert.equal((await native(request, () => {}, owner.process.pid + 1)).status, 'unavailable');
   assert.equal((await native({ kind: 'inspect', identity: managedIdentity })).status, 'absent');
+  stage = 'respect disabled Chrome password saving';
+  const settingsPage = await browser.newPage();
+  await settingsPage.goto(passwordManagerUrl, { waitUntil: 'domcontentloaded' });
+  assert.equal(settingsPage.url(), passwordManagerUrl);
+  // Change only the disposable fixture's preference through the native API.
+  assert.equal(await settingsPage.evaluate(() => chrome.settingsPrivate.setPref('credentials_enable_service', false)), true);
+  assert.equal((await native(request)).status, 'unavailable');
+  assert.equal((await native({ kind: 'inspect', identity: managedIdentity })).status, 'absent');
+  assert.equal(await settingsPage.evaluate(() => chrome.settingsPrivate.setPref('credentials_enable_service', true)), true);
+  await settingsPage.close();
   stage = 'create a device-only managed entry and verify its metadata receipt';
   const created = await native(request);
   assert.equal(created.status, 'created');
