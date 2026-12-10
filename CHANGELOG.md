@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.2 — 2026-12-10
+
+- Attempt device-local Chrome password storage after a verified authorized service-password fill in a room-and-bot dedicated profile. Respect native saving preferences and independent entries; keep the existing direct-fill fallback.
+- Journal managed native entries without passwords, check current service revisions and scope, and use isolated maintenance startup to reconcile changed or revoked entries before further bot access. Preserve normal unchanged-profile session restoration; do not launch idle profiles for synchronization.
+- Verify Chrome native storage, restart autofill, scoped removal, ambiguous-write handling, and the integrated browser lifecycle in existing test jobs.
+
 ## 0.24.1 — 2026-12-10
 
 - Request Chrome's native last-session restoration for dedicated profiles after an actual browser shutdown or idle eviction. Allow graceful session and cookie flushing before termination fallback; preserve exact process ownership, room-and-bot profile isolation and concurrency limits.
