@@ -34,6 +34,7 @@ interface Row {
 }
 
 export type NativePasswordJournalResult = 'ready' | 'saved' | 'skipped' | 'blocked';
+export type NativePasswordStartupState = 'empty' | 'current' | 'maintenance' | 'blocked';
 
 function sameIdentity(a: NativePasswordIdentity, b: NativePasswordIdentity): boolean {
   return a.origin === b.origin && a.username === b.username;
@@ -62,6 +63,60 @@ function identityFor(row: Row): NativePasswordIdentity {
 
 function matchesAuthority(row: Row, authority: NativePasswordAuthority | undefined): boolean {
   return !!authority && authority.revision === row.revision && sameIdentity(row, authority.identity);
+}
+
+function rows(db: DatabaseSync): Row[] {
+  return db.prepare('SELECT * FROM managed_passwords ORDER BY serviceId').all().map((value) => {
+    const row = value as unknown as Row;
+    if (
+      !validServiceId(row.serviceId) ||
+      !validRevision(row.revision) ||
+      !validNativePasswordIdentity(row) ||
+      !['pending', 'managed'].includes(row.phase) ||
+      (row.phase === 'pending' ? row.creationTime !== null : !validTimestamp(row.creationTime))
+    )
+      throw new Error('Invalid native password journal record.');
+    return row;
+  });
+}
+
+/** Read only before spawning Chrome; no secret lookup or journal creation. */
+export function nativePasswordStartupState(
+  profileDir: string,
+  authorize: Authorize,
+): NativePasswordStartupState {
+  let db: DatabaseSync | undefined;
+  try {
+    let directory;
+    try {
+      directory = lstatSync(profileDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'empty';
+      throw error;
+    }
+    if (!directory.isDirectory()) return 'blocked';
+    const path = join(profileDir, NATIVE_PASSWORD_JOURNAL_FILE);
+    let file;
+    try {
+      file = lstatSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'empty';
+      throw error;
+    }
+    if (!file.isFile() || file.nlink !== 1) return 'blocked';
+    db = new DatabaseSync(path, { readOnly: true });
+    db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 250;');
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) return 'blocked';
+    const saved = rows(db);
+    if (!saved.length) return 'empty';
+    return saved.every((row) => row.phase === 'managed' && matchesAuthority(row, authorize(row.serviceId)))
+      ? 'current'
+      : 'maintenance';
+  } catch {
+    return 'blocked';
+  } finally {
+    db?.close();
+  }
 }
 
 function openJournal(profileDir: string): DatabaseSync {
@@ -120,21 +175,6 @@ export function createNativePasswordJournal(options: {
 }) {
   let busy = false;
 
-  function rows(db: DatabaseSync): Row[] {
-    return db.prepare('SELECT * FROM managed_passwords ORDER BY serviceId').all().map((value) => {
-      const row = value as unknown as Row;
-      if (
-        !validServiceId(row.serviceId) ||
-        !validRevision(row.revision) ||
-        !validNativePasswordIdentity(row) ||
-        !['pending', 'managed'].includes(row.phase) ||
-        (row.phase === 'pending' ? row.creationTime !== null : !validTimestamp(row.creationTime))
-      )
-        throw new Error('Invalid native password journal record.');
-      return row;
-    });
-  }
-
   function forget(db: DatabaseSync, row: Row) {
     db.prepare('DELETE FROM managed_passwords WHERE serviceId = ?').run(row.serviceId);
   }
@@ -191,6 +231,8 @@ export function createNativePasswordJournal(options: {
     } finally {
       try {
         db?.close();
+      } catch {
+        // A closed connection is not needed for the already-committed receipt.
       } finally {
         busy = false;
       }
