@@ -13,9 +13,10 @@ export interface NativePasswordReceipt {
   creationTime: number;
 }
 
-type Identity = Pick<NativePasswordReceipt, 'origin' | 'username'>;
+export type NativePasswordIdentity = Pick<NativePasswordReceipt, 'origin' | 'username'>;
+type Identity = NativePasswordIdentity;
 type Owner = { pid: number; wsEndpoint: string };
-type NativeResult =
+export type NativePasswordResult =
   | { status: 'created' | 'removed' | 'present'; receipt: NativePasswordReceipt }
   | { status: 'absent' | 'conflict' | 'unavailable' | 'uncertain' };
 
@@ -40,7 +41,7 @@ interface NativeApi {
   }): Promise<void>;
   removeCredential(id: number, fromStores: 'DEVICE'): void | Promise<void>;
 }
-interface NativeRequest {
+export interface NativePasswordRequest {
   kind: 'inspect' | 'create' | 'remove';
   identity: Identity;
   receipt?: NativePasswordReceipt;
@@ -50,9 +51,9 @@ interface NativePage {
   url(): string;
   goto(url: string, options: object): Promise<unknown>;
   evaluate(
-    action: (request: NativeRequest) => Promise<NativeResult>,
-    request: NativeRequest,
-  ): Promise<NativeResult>;
+    action: (request: NativePasswordRequest) => Promise<NativePasswordResult>,
+    request: NativePasswordRequest,
+  ): Promise<NativePasswordResult>;
   close(): Promise<void>;
 }
 interface BrowserConnection {
@@ -66,7 +67,7 @@ interface BrowserConnection {
   disconnect(): Promise<void> | void;
 }
 
-function validIdentity(identity: Identity): boolean {
+export function validNativePasswordIdentity(identity: Identity): boolean {
   try {
     const url = new URL(identity.origin);
     return (
@@ -90,7 +91,7 @@ function validIdentity(identity: Identity): boolean {
  * Chrome's internal WebUI API is version dependent. Unsupported, ambiguous,
  * policy-blocked or unverified results must not be treated as success.
  */
-async function nativeOperation(request: NativeRequest): Promise<NativeResult> {
+async function nativeOperation(request: NativePasswordRequest): Promise<NativePasswordResult> {
   if (location.href !== 'chrome://password-manager/passwords') return { status: 'unavailable' };
   const chrome = (globalThis as unknown as {
     chrome?: {
@@ -212,14 +213,14 @@ async function nativeOperation(request: NativeRequest): Promise<NativeResult> {
  */
 export async function useNativePasswordStore(
   owner: Owner,
-  request: NativeRequest,
+  request: NativePasswordRequest,
   assertCurrent: () => void,
-): Promise<NativeResult> {
+): Promise<NativePasswordResult> {
   if (
     !isOwnedBrowserEndpoint(owner.wsEndpoint) ||
     !Number.isSafeInteger(owner.pid) ||
     owner.pid <= 0 ||
-    !validIdentity(request.identity) ||
+    !validNativePasswordIdentity(request.identity) ||
     (request.kind !== 'inspect' && request.kind !== 'create' && request.kind !== 'remove') ||
     (request.kind === 'create' &&
       (typeof request.password !== 'string' ||
@@ -231,7 +232,7 @@ export async function useNativePasswordStore(
   let browser: BrowserConnection | undefined;
   let page: NativePage | undefined;
   let issued = false;
-  let result: NativeResult = { status: 'unavailable' };
+  let result: NativePasswordResult = { status: 'unavailable' };
   try {
     assertCurrent();
     const require = createRequire(import.meta.url);
