@@ -63,6 +63,7 @@ interface BrowserConnection {
       detach(): Promise<void>;
     }>;
   };
+  pages(): Promise<NativePage[]>;
   newPage(): Promise<NativePage>;
   disconnect(): Promise<void> | void;
 }
@@ -255,6 +256,15 @@ export async function useNativePasswordStore(
       if (pids.length !== 1 || pids[0].id !== owner.pid) throw new Error('Unexpected owner.');
     } finally {
       await session.detach().catch(() => {});
+    }
+    assertCurrent();
+    // A maintenance launch deliberately has no startup window. Keep a blank
+    // tab alive so closing the temporary manager tab cannot exit Chrome
+    // between reconciliation calls. The exact owned process is closed by
+    // the caller before normal startup; no website is opened here.
+    if (!(await browser.pages()).length) {
+      const blank = await browser.newPage();
+      if (blank.url() !== 'about:blank') throw new Error('Unexpected maintenance page.');
     }
     assertCurrent();
     page = await browser.newPage();
