@@ -860,8 +860,8 @@ export function createBrowserControl(options: {
   ) => {
     throwIfAborted(signal);
     assertEnabled();
-    operationGuard?.();
     assertNativeCurrent();
+    operationGuard?.();
     if (!peer) throw new Error('Chrome is not connected.');
     let result: BrowserMcpResult;
     try {
