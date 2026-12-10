@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { startDedicatedChrome } from '../dist/server/browser-process.js';
-import { chromeLaunchOptions } from '../dist/server/browser.js';
+import { chromeLaunchOptions, createBrowserControl } from '../dist/server/browser.js';
 import { useNativePasswordStore } from '../dist/server/browser-native-password-store.js';
 
 // Feasibility probe, NOT a production password-management tool.
@@ -100,14 +100,70 @@ async function native(request, assertCurrent = () => signal.throwIfAborted(), pi
   return useNativePasswordStore({ pid, wsEndpoint: owner.wsEndpoint }, request, assertCurrent);
 }
 
-function countDeviceCredentials() {
-  const db = new DatabaseSync(join(profileDir, 'Default', 'Login Data'), { readOnly: true });
+function countDeviceCredentials(directory = profileDir) {
+  const db = new DatabaseSync(join(directory, 'Default', 'Login Data'), { readOnly: true });
   try {
     return db.prepare(
       'SELECT count(*) AS entries FROM logins WHERE blacklisted_by_user = 0 AND length(password_value) > 0',
     ).get().entries;
   } finally {
     db.close();
+  }
+}
+
+
+async function checkRuntimeIntegration(origin) {
+  const runtimeProfile = join(root, 'runtime-profile');
+  let currentRevision = 1;
+  const serviceId = 'synthetic-runtime-service';
+  const runtime = createBrowserControl({
+    dataDir: join(root, 'runtime'),
+    profileDir: runtimeProfile,
+    getSettings: () => ({
+      enabled: true,
+      mode: 'dedicated',
+      permission: 'allow',
+      includeScreenshotsInModel: false,
+    }),
+    onChange() {},
+    nativePasswordAuthority: (id) => id === serviceId && currentRevision
+      ? { revision: currentRevision, identity: { origin, username: login }, resolve: () => password }
+      : undefined,
+  });
+  const run = (command, binding) => runtime.execute(runtime.prepare(command, undefined, binding), signal);
+  try {
+    stage = 'runtime: authorized saved fill creates a native entry';
+    await runtime.connect(signal);
+    await run({ operation: 'open', url: origin + '/login' });
+    const tab = runtime.status().tabs.find((item) => item.url === origin + '/login');
+    assert.ok(tab);
+    const observed = await run({ operation: 'snapshot', pageId: tab.pageId });
+    const stateId = /^State ID: ([a-f0-9-]+)$/m.exec(observed.text)?.[1];
+    const uid = /^\s*uid=([\w-]+) textbox "Password"/m.exec(observed.text)?.[1];
+    assert.ok(stateId && uid);
+    const result = await run(
+      { operation: 'fill', pageId: tab.pageId, uid, stateId },
+      { origin, resolve: () => password, nativeService: { serviceId, revision: currentRevision } },
+    );
+    assert.ok(!result.text.includes(password));
+    assert.match(result.text, /Chrome also saved this credential locally/);
+    await runtime.suspend();
+    assert.equal(countDeviceCredentials(runtimeProfile), 1);
+
+    stage = 'runtime: unchanged registry retains native session and entry';
+    await run({ operation: 'tabs' });
+    assert.ok(runtime.status().tabs.some((item) => item.url === origin + '/login'));
+    stage = 'runtime: revoked registry fences live control before another action';
+    currentRevision = 0;
+    await assert.rejects(run({ operation: 'tabs' }), /credential reconciliation/);
+    assert.equal(runtime.status().state, 'error');
+    stage = 'runtime: next startup removes revoked credential before normal connection';
+    await run({ operation: 'tabs' });
+    await runtime.suspend();
+    assert.equal(countDeviceCredentials(runtimeProfile), 0);
+    console.log('Native runtime probe: authorized fill, persistent entry, restored tab, live fence and maintenance cleanup passed.');
+  } finally {
+    await runtime.shutdown();
   }
 }
 
@@ -252,6 +308,7 @@ try {
   console.log('Native maintenance startup probe: no previous web tab loaded before credential cleanup.');
   console.log('Native password probe: device-local save, restart, autofill and one synthetic sign-in passed.');
   console.log('Native managed store probe: PID and authorization checks, duplicate refusal, ownership receipt rotation, restart and scoped removal passed.');
+  await checkRuntimeIntegration(origin);
 } catch {
   // Keep only fixed stage names, never raw Puppeteer errors or field values.
   console.error('Native password probe failed during: ' + stage);
