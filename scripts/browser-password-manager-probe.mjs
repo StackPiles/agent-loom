@@ -40,6 +40,7 @@ let owner;
 let browser;
 let stage = 'start synthetic login server';
 let signedIn = 0;
+let loginPageRequests = 0;
 const server = createServer(async (request, response) => {
   response.setHeader('cache-control', 'no-store');
   response.setHeader('content-type', 'text/html; charset=utf-8');
@@ -60,20 +61,21 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (request.method === 'GET' && request.url === '/login') {
+    loginPageRequests++;
     response.end('<!doctype html><html><head><title>Synthetic login</title></head><body><h1 id="activate">Sign in</h1><form method="post" action="/login"><label for="user">Username</label><input id="user" name="username" autocomplete="username"><label for="pass">Password</label><input id="pass" name="password" type="password" autocomplete="current-password"><button id="submit" type="submit">Sign in</button></form></body></html>');
     return;
   }
   response.writeHead(404).end();
 });
 
-async function start() {
+async function start(maintenanceOnly = false) {
   const env = chromeLaunchOptions({
     dataDir: root,
     mode: 'dedicated',
     protectedOrigins: [],
     onClose() {},
   }).env;
-  owner = await startDedicatedChrome({ profileDir, env, signal });
+  owner = await startDedicatedChrome({ profileDir, env, signal, maintenanceOnly });
   // startDedicatedChrome already verified the exact child's CDP endpoint.
   browser = await puppeteer.connect({
     browserWSEndpoint: owner.wsEndpoint,
@@ -224,17 +226,30 @@ try {
   const rotated = await native({ ...request, password: rotatedPassword });
   assert.equal(rotated.status, 'created');
   assert.notEqual(rotated.receipt.creationTime, created.receipt.creationTime);
+  // Leave a real web tab open so the next launch would ordinarily restore it.
+  const staleTab = await browser.newPage();
+  await staleTab.goto(origin + '/login', { waitUntil: 'domcontentloaded' });
   await stop();
   assert.equal(countDeviceCredentials(), 2);
+  stage = 'maintenance startup must not restore a web tab before credential cleanup';
+  const requestsBeforeMaintenance = loginPageRequests;
+  await start(true);
+  assert.ok((await browser.pages()).every((page) => !/^https?:/.test(page.url())));
+  const keepAlive = await browser.newPage();
+  assert.equal(keepAlive.url(), 'about:blank');
+  assert.ok((await browser.pages()).every((page) => !/^https?:/.test(page.url())));
+  assert.equal(loginPageRequests, requestsBeforeMaintenance);
   stage = 'verify managed ownership after restart and remove only that entry';
-  await start();
   assert.equal((await native({ kind: 'inspect', identity: managedIdentity, receipt: rotated.receipt })).status, 'present');
   assert.equal((await native({ kind: 'remove', identity: managedIdentity, receipt: created.receipt })).status, 'conflict');
   assert.equal((await native({ kind: 'remove', identity: managedIdentity, receipt: rotated.receipt })).status, 'removed');
   assert.equal((await native({ kind: 'inspect', identity: managedIdentity })).status, 'absent');
   assert.equal((await native({ kind: 'inspect', identity: independent })).status, 'conflict');
+  assert.equal(loginPageRequests, requestsBeforeMaintenance);
+  assert.ok((await browser.pages()).every((page) => !/^https?:/.test(page.url())));
   await stop();
   assert.equal(countDeviceCredentials(), 1);
+  console.log('Native maintenance startup probe: no previous web tab loaded before credential cleanup.');
   console.log('Native password probe: device-local save, restart, autofill and one synthetic sign-in passed.');
   console.log('Native managed store probe: PID and authorization checks, duplicate refusal, ownership receipt rotation, restart and scoped removal passed.');
 } catch {
