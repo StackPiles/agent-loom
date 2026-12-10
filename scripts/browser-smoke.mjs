@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -6,6 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 // CI uses the runner's installed stable Chrome in a desktop supplied by xvfb-run.
 // Only an isolated temporary profile and these synthetic loopback pages are used.
@@ -1058,7 +1060,20 @@ async function checkAutonomousBrowserCapacity({ dataDir, origin, signal }) {
     return live[0];
   };
   const inspect = async (scope, handle, retained) => {
-    await run(handle, { operation: 'open', url: `${origin}/room-isolation/a` });
+    const url = `${origin}/room-isolation/a`;
+    if (retained) {
+      // A genuinely evicted Chrome must restore its tab before the bot opens
+      // any URL. The profile/cookie assertion below uses that restored tab.
+      await until(
+        async () => {
+          await run(handle, { operation: 'tabs' });
+          return status(scope).tabs.some((tab) => tab.url === url);
+        },
+        'the evicted profile to restore its existing tab',
+        signal,
+      );
+      assert.equal(status(scope).tabs.filter((tab) => tab.url === url).length, 1);
+    } else await run(handle, { operation: 'open', url });
     const own = status(scope);
     assert.equal(own.pool.active, 1);
     assert.equal(own.pool.limit, 1);
@@ -1120,6 +1135,23 @@ async function checkAutonomousBrowserCapacity({ dataDir, origin, signal }) {
     manager.releaseTask(scopeA.taskId);
   } finally {
     await manager.shutdown();
+  }
+  const diagnostic = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL('./browser-profile-check.mjs', import.meta.url)), scopeDataDir],
+      { encoding: 'utf8', timeout: 5_000 },
+    ),
+  );
+  assert.equal(diagnostic.profileCount, scopes.length);
+  for (const profile of diagnostic.profiles) {
+    assert.equal(profile.nativeSessionFiles, true);
+    assert.notEqual(profile.offerToSavePasswords, 'unavailable');
+    assert.notEqual(profile.automaticSignIn, 'unavailable');
+    assert.ok(
+      profile.localPasswordEntries === 'unavailable' ||
+        (Number.isSafeInteger(profile.localPasswordEntries) && profile.localPasswordEntries >= 0),
+    );
   }
 }
 

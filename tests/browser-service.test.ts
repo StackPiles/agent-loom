@@ -488,6 +488,12 @@ test('fixed Chrome launch configuration isolates profile, disables telemetry and
     XAUTHORITY: join(dataDir, 'test-xauthority'),
     WAYLAND_DISPLAY: 'wayland-test',
     XDG_RUNTIME_DIR: join(dataDir, 'runtime'),
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/test/session-bus',
+    XDG_CURRENT_DESKTOP: 'GNOME',
+    DESKTOP_SESSION: 'gnome',
+    GNOME_DESKTOP_SESSION_ID: 'test-desktop',
+    KDE_FULL_SESSION: 'true',
+    KDE_SESSION_VERSION: '6',
   };
   const testEnvironment = {
     ...desktopEnvironment,

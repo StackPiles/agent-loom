@@ -230,6 +230,13 @@ export function chromeLaunchOptions(options: BrowserPeerOptions) {
     'WAYLAND_DISPLAY',
     'XDG_RUNTIME_DIR',
     'DBUS_SESSION_BUS_ADDRESS',
+    // Chromium selects the native Linux credential backend using desktop
+    // identity. Keep the real session environment; never force a basic store.
+    'XDG_CURRENT_DESKTOP',
+    'DESKTOP_SESSION',
+    'GNOME_DESKTOP_SESSION_ID',
+    'KDE_FULL_SESSION',
+    'KDE_SESSION_VERSION',
     'ProgramFiles',
     'ProgramFiles(x86)',
     'SystemRoot',
