@@ -84,6 +84,7 @@ function rows(db: DatabaseSync): Row[] {
 export function nativePasswordStartupState(
   profileDir: string,
   authorize: Authorize,
+  rememberForRedaction?: (password: string) => void,
 ): NativePasswordStartupState {
   let db: DatabaseSync | undefined;
   try {
@@ -109,13 +110,29 @@ export function nativePasswordStartupState(
     if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) return 'blocked';
     const saved = rows(db);
     if (!saved.length) return 'empty';
-    return saved.every((row) => row.phase === 'managed' && matchesAuthority(row, authorize(row.serviceId)))
-      ? 'current'
-      : 'maintenance';
+    if (!saved.every((row) => row.phase === 'managed' && matchesAuthority(row, authorize(row.serviceId))))
+      return 'maintenance';
+    // Only the trusted startup caller requests these just-in-time registry
+    // values. Native autofill can precede Loom's first fill after a restart,
+    // so register them in its existing in-memory redactor before tab reads.
+    if (rememberForRedaction) {
+      for (const row of saved) {
+        const current = authorize(row.serviceId);
+        if (!current || !matchesAuthority(row, current)) return 'maintenance';
+        const password = current.resolve();
+        if (!password || password.length > 16_384) return 'blocked';
+        rememberForRedaction(password);
+      }
+    }
+    return 'current';
   } catch {
     return 'blocked';
   } finally {
-    db?.close();
+    try {
+      db?.close();
+    } catch {
+      // Read-only connection cleanup must not surface private DB exceptions.
+    }
   }
 }
 
