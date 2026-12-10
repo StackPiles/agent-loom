@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.1 — 2026-12-10
+
+- Request Chrome's native last-session restoration for dedicated profiles after an actual browser shutdown or idle eviction. Allow graceful session and cookie flushing before termination fallback; preserve exact process ownership, room-and-bot profile isolation and concurrency limits.
+- Guide bots to reuse restored tabs and existing authenticated sessions rather than repeat searches and sign-ins. Retain the existing same-value credential verification and service access/origin/revision checks. Chrome password saving and autofill remain native, profile-local features; Loom does not duplicate registry passwords into another store or guarantee website session validity.
+- Exercise restoration of an evicted tab and its profile markers in the existing one-slot real Chrome smoke test.
+
 ## 0.24.0 — 2026-12-09
 
 - Open retained model reasoning in an independently scrolling full-text dialog, with streaming follow, copy and explicit truncation/expiry indicators. Store new display reasoning in verified bounded chunks, and migrate existing inline reasoning losslessly in small batches.
