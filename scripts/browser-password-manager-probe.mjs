@@ -9,17 +9,25 @@ import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { startDedicatedChrome } from '../dist/server/browser-process.js';
 import { chromeLaunchOptions } from '../dist/server/browser.js';
+import { useNativePasswordStore } from '../dist/server/browser-native-password-store.js';
 
 // Feasibility probe, NOT a production password-management tool.
 // Only a newly created temporary profile and synthetic loopback credentials
 // are accepted. No service registry, user's profile, or native save bubble is
-// accessed; no Chrome private API or password DB write is used.
+// accessed; no password DB write is used. The lifecycle extension below
+// exercises the server-only Chrome WebUI management boundary.
 assert.equal(process.argv.length, 2, 'This probe accepts no arguments.');
 assert.notEqual(process.getuid?.(), 0, 'Chrome must run with its sandbox as a normal desktop user.');
 const root = await mkdtemp(join(tmpdir(), 'loom-native-password-probe-'));
 const profileDir = join(root, 'profile');
 const login = 'synthetic-loom-account@example.invalid';
 const password = randomBytes(24).toString('hex');
+const managedIdentity = {
+  origin: 'https://loom-managed.example.invalid',
+  username: 'synthetic-managed@example.invalid',
+};
+const managedPassword = randomBytes(24).toString('hex');
+const rotatedPassword = randomBytes(24).toString('hex');
 const passwordManagerUrl = 'chrome://password-manager/passwords';
 const require = createRequire(import.meta.url);
 const { puppeteer } = await import(
@@ -84,6 +92,10 @@ async function stop() {
       owner = undefined;
     }
   }
+}
+
+async function native(request, assertCurrent = () => signal.throwIfAborted(), pid = owner.process.pid) {
+  return useNativePasswordStore({ pid, wsEndpoint: owner.wsEndpoint }, request, assertCurrent);
 }
 
 function countDeviceCredentials() {
@@ -172,8 +184,49 @@ try {
   assert.ok(await restored.$('#success'));
   assert.equal(signedIn, 1);
   await restored.close();
+
+  // An independently created credential must not be adopted or overwritten.
+  stage = 'refuse an existing independently saved native credential';
+  const independent = { origin, username: login };
+  assert.equal((await native({ kind: 'inspect', identity: independent })).status, 'conflict');
+  assert.equal(
+    (await native({ kind: 'create', identity: independent, password: rotatedPassword })).status,
+    'conflict',
+  );
+  assert.equal(
+    (await native({ kind: 'remove', identity: independent, receipt: { ...independent, creationTime: 1 } })).status,
+    'conflict',
+  );
+  stage = 'reject a revoked authorization and mismatched Chrome PID';
+  const request = { kind: 'create', identity: managedIdentity, password: managedPassword };
+  assert.equal((await native(request, () => { throw new Error('Revoked'); })).status, 'unavailable');
+  assert.equal((await native(request, () => {}, owner.process.pid + 1)).status, 'unavailable');
+  assert.equal((await native({ kind: 'inspect', identity: managedIdentity })).status, 'absent');
+  stage = 'create a device-only managed entry and verify its metadata receipt';
+  const created = await native(request);
+  assert.equal(created.status, 'created');
+  assert.equal((await native({ kind: 'inspect', identity: managedIdentity, receipt: created.receipt })).status, 'present');
+  assert.equal((await native(request)).status, 'conflict');
+  stage = 'reject an incorrect ownership receipt and rotate the managed entry';
+  const wrong = { ...created.receipt, creationTime: created.receipt.creationTime + 1 };
+  assert.equal((await native({ kind: 'remove', identity: managedIdentity, receipt: wrong })).status, 'conflict');
+  assert.equal((await native({ kind: 'remove', identity: managedIdentity, receipt: created.receipt })).status, 'removed');
+  const rotated = await native({ ...request, password: rotatedPassword });
+  assert.equal(rotated.status, 'created');
+  assert.notEqual(rotated.receipt.creationTime, created.receipt.creationTime);
   await stop();
+  assert.equal(countDeviceCredentials(), 2);
+  stage = 'verify managed ownership after restart and remove only that entry';
+  await start();
+  assert.equal((await native({ kind: 'inspect', identity: managedIdentity, receipt: rotated.receipt })).status, 'present');
+  assert.equal((await native({ kind: 'remove', identity: managedIdentity, receipt: created.receipt })).status, 'conflict');
+  assert.equal((await native({ kind: 'remove', identity: managedIdentity, receipt: rotated.receipt })).status, 'removed');
+  assert.equal((await native({ kind: 'inspect', identity: managedIdentity })).status, 'absent');
+  assert.equal((await native({ kind: 'inspect', identity: independent })).status, 'conflict');
+  await stop();
+  assert.equal(countDeviceCredentials(), 1);
   console.log('Native password probe: device-local save, restart, autofill and one synthetic sign-in passed.');
+  console.log('Native managed store probe: PID and authorization checks, duplicate refusal, ownership receipt rotation, restart and scoped removal passed.');
 } catch {
   // Keep only fixed stage names, never raw Puppeteer errors or field values.
   console.error('Native password probe failed during: ' + stage);
