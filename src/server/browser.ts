@@ -949,9 +949,17 @@ export function createBrowserControl(options: {
     const token = randomUUID();
     connectionToken = token;
     await uploadStorage.initialize();
-    const nextUploadSession = uploadSession ?? (await uploadStorage.createSession(current.mode));
+    throwIfAborted(signal);
+    if (uploadSession && !(await uploadStorage.retainSession(uploadSession))) {
+      uploadSession = undefined;
+      uploadRoot = undefined;
+    }
+    throwIfAborted(signal);
+    const retained = uploadSession;
+    const nextUploadSession = retained ?? (await uploadStorage.createSession(current.mode));
     if (signal.aborted || generation !== session) {
-      await uploadStorage.releaseSession(nextUploadSession).catch(() => {});
+      // A cancelled reattachment must not release the live Chrome's session.
+      if (!retained) await uploadStorage.releaseSession(nextUploadSession).catch(() => {});
       throw new Error('Chrome connection was cancelled.');
     }
     uploadSession = nextUploadSession;
