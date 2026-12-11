@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.3 — 2026-12-12
+
+- Keep the dedicated Chrome upload session when reconnection is cancelled. If its temporary directory is missing, the next connection creates a fresh one for the same running browser without replaying page actions.
+- Check the original directory identity and session metadata before reuse. Refuse to attach if either has changed.
+
 ## 0.24.2 — 2026-12-10
 
 - Attempt device-local Chrome password storage after a verified authorized service-password fill in a room-and-bot dedicated profile. Respect native saving preferences and independent entries; keep the existing direct-fill fallback.

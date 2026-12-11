@@ -1051,6 +1051,69 @@ test('issued action timeout fences its worker and reattaches the same dedicated 
   assert.equal(owner.closes(), 1);
 });
 
+test('dedicated reattachment replaces a missing upload session without restarting Chrome or repeating a click', async (t) => {
+  const owner = retainedOwner();
+  const f = await fixture(t, { dedicatedFactory: owner.factory });
+  f.settings.mode = 'dedicated';
+  f.retainChromeAfterClose();
+  await f.run({ operation: 'tabs' });
+  const { stateId } = await f.observe();
+  const first = f.connection();
+  f.peer.beforeCall = ({ name }) => {
+    if (name === 'click') throw new DOMException('slow action', 'TimeoutError');
+  };
+  await assert.rejects(
+    f.run({ operation: 'click', pageId: 1, uid: '1_1', stateId }),
+    /Stage: issued/,
+  );
+  f.peer.beforeCall = undefined;
+  await rm(first.uploadRoot!, { recursive: true });
+  await f.run({ operation: 'tabs' });
+  await f.observe();
+  assert.equal(f.connection().dedicatedEndpoint, first.dedicatedEndpoint);
+  assert.notEqual(f.connection().uploadRoot, first.uploadRoot);
+  assert.notEqual(f.connection().uploadToken, first.uploadToken);
+  assert.equal(f.service.status().recovering, undefined);
+  assert.equal(f.peer.calls.filter(({ name }) => name === 'click').length, 1);
+  assert.equal(owner.starts(), 1);
+  assert.equal(owner.closes(), 0);
+});
+
+test('cancelling a dedicated reconnect does not release its retained upload session', async (t) => {
+  const owner = retainedOwner();
+  const f = await fixture(t, { dedicatedFactory: owner.factory });
+  f.settings.mode = 'dedicated';
+  await f.run({ operation: 'tabs' });
+  const first = f.connection();
+  first.onClose();
+  const abort = new AbortController();
+  const initialize = f.uploadStorage.initialize;
+  f.uploadStorage.initialize = async () => {
+    await initialize();
+    abort.abort();
+  };
+  await assert.rejects(f.service.connect(abort.signal), /cancelled|aborted/i);
+  f.uploadStorage.initialize = initialize;
+  await f.run({ operation: 'tabs' });
+  assert.equal(f.connection().uploadRoot, first.uploadRoot);
+  assert.equal(f.connection().uploadToken, first.uploadToken);
+  assert.equal(owner.starts(), 1);
+});
+
+test('reattachment rejects changed upload metadata instead of adopting or replacing it', async (t) => {
+  const owner = retainedOwner();
+  const f = await fixture(t, { dedicatedFactory: owner.factory });
+  f.settings.mode = 'dedicated';
+  await f.run({ operation: 'tabs' });
+  const first = f.connection();
+  first.onClose();
+  const manifest = join(first.uploadRoot!, 'session.json');
+  await writeFile(manifest, '{}');
+  await assert.rejects(f.run({ operation: 'tabs' }), /metadata changed/);
+  assert.equal(f.created(), 1);
+  assert.equal(await readFile(manifest, 'utf8'), '{}');
+});
+
 test('post-action observation timeout retains the returned receipt and live page without a reusable snapshot', async (t) => {
   const owner = retainedOwner();
   const f = await fixture(t, { dedicatedFactory: owner.factory });

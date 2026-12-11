@@ -29,6 +29,7 @@ export type BrowserUploadSession = {
 export interface BrowserUploadStorage {
   initialize(): Promise<void>;
   createSession(mode: BrowserUploadSession['mode']): Promise<BrowserUploadSession>;
+  retainSession(session: BrowserUploadSession): Promise<boolean>;
   beginUpload(
     session: BrowserUploadSession,
     bytes: number,
@@ -509,6 +510,24 @@ export function createBrowserUploadStorage(options: {
         records.set(session, state);
         active.set(sessionRoot, state);
         return session;
+      }),
+    retainSession: (session) =>
+      locked(async () => {
+        assertOpen();
+        const state = stateFor(session);
+        await assertRoot();
+        try {
+          await lstat(session.root);
+        } catch (error) {
+          // Only a missing session directory can be replaced. Never adopt a
+          // substituted directory or discard a session with an upload in flight.
+          if (!codeIs(error, 'ENOENT') || state.lease) throw error;
+          state.active = false;
+          active.delete(session.root);
+          return false;
+        }
+        await ownManifest(state);
+        return true;
       }),
     beginUpload: (session, bytes, signal) =>
       locked(async () => {
