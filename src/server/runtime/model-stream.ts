@@ -1,3 +1,4 @@
+import { isModelOutputError } from '../model-output-error.js';
 import { EventEmitter } from 'node:events';
 import {
   createAssistantMessageEventStream,
@@ -429,7 +430,9 @@ export function streamWithModelTimeouts(
       if (
         terminal.type === 'error' &&
         terminal.reason === 'error' &&
-        (timeoutMessage || diagnostic)
+        (timeoutMessage ||
+          diagnostic ||
+          isModelOutputError(terminal.error.errorMessage ?? '', 'model'))
       )
         retryableModelFailures.add(terminal.error);
       stream.push(terminal);

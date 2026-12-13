@@ -803,3 +803,89 @@ test('due work is recorded once, identifies its blocker and can be explicitly ad
   reopened.controller.work.tick();
   assert.deepEqual(reopened.controller.getSnapshot().wakeupOccurrences, runsBeforeRestart);
 });
+
+test('format errors retry after Chrome preflight, never after an uncertain click', async (t) => {
+  const f = await fixture(t);
+  const safe = f.schedule();
+  const issued = f.schedule();
+  const unrelated = f.schedule();
+  f.controller.updateTask(unrelated.source.id, { status: 'failed', error: 'Invalid JSON' });
+  for (const item of [safe, issued]) {
+    f.controller.saveOperation({
+      key: item.source.id,
+      taskId: item.source.id,
+      toolName: 'browser_use',
+      args: { operation: 'click' },
+      status: 'failed',
+      result:
+        item === safe
+          ? 'The Chrome operation timed out. No page action was issued; obtain a fresh snapshot before continuing. Stage: preflight; elapsed: 34543 ms.'
+          : 'The Chrome operation timed out. The page action was issued but its outcome is unknown; inspect the page and do not resubmit automatically. Stage: issued; elapsed: 32874 ms.',
+      updatedAt: new Date().toISOString(),
+    });
+    f.controller.updateTask(item.source.id, {
+      status: 'failed',
+      error: 'Malformed Qwen4 tool call: text outside a parameter',
+    });
+  }
+  f.advance(initial + 60_000);
+  await f.tick();
+  assert.equal(f.work(safe.work.id).status, 'active');
+  assert.equal(f.work(issued.work.id).status, 'blocked');
+  assert.equal(f.work(unrelated.work.id).status, 'blocked');
+  assert.equal(f.store.get<Task>('tasks', safe.source.id)?.automaticRetryAttempts, 1);
+});
+
+test('independent format failures retry across restart and hold only their own and serial reservations', async (t) => {
+  const f = await fixture(t);
+  const { source, work, wakeup } = f.schedule(undefined, {
+    executionMode: 'independent',
+    workKind: 'standing',
+    schedule: { type: 'daily', time: '08:00', timeZone: 'UTC', missedRunPolicy: 'run_once' },
+  });
+  const add = (key: string, executionMode: 'serial' | 'independent') =>
+    f.controller.manageWakeup(source.id, {
+      operation: 'upsert',
+      key,
+      executionMode,
+      botHandle: 'nova',
+      reason: 'Another daily check',
+      prompt: 'Check pending tasks',
+      schedule: {
+        type: 'once',
+        dateTime: '2030-01-15T08:05',
+        timeZone: 'UTC',
+        missedRunPolicy: 'run_once',
+      },
+    }).wakeup;
+  const serial = add('serial', 'serial');
+  const other = add('other', 'independent');
+  f.complete(source.id);
+  f.advance(due);
+  await f.tick();
+  const id = f.wake(wakeup.id).lastTaskId!;
+  const failure = {
+    status: 'failed' as const,
+    error: 'Failed to parse tool call arguments: invalid JSON',
+  };
+  f.controller.updateTask(id, failure);
+  assert.deepEqual(f.work(work.id).independentFailureIds, [id]);
+  const reopened = await f.restart();
+  const read = () => reopened.store.get<Task>('tasks', id)!;
+  const wake = (key: string) => reopened.store.get<Wakeup>('wakeups', key)!;
+  for (const [i, offset] of [60_000, 240_000].entries()) {
+    f.advance(due + offset);
+    await f.tick(reopened);
+    assert.equal(read().automaticRetryAttempts, i + 1);
+    assert.equal(read().status, 'queued');
+    reopened.controller.updateTask(id, failure);
+  }
+  f.advance(due + 86_400_000);
+  await f.tick(reopened);
+  assert.equal(read().status, 'failed');
+  assert.equal(wake(wakeup.id).lastTaskId, id);
+  assert.equal(wake(serial.id).status, 'scheduled');
+  assert.equal(wake(other.id).status, 'dispatched');
+  reopened.controller.resume(id);
+  assert.deepEqual(reopened.store.get<WorkItem>('workItems', work.id)?.independentFailureIds, []);
+});

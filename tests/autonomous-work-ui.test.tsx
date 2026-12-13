@@ -150,6 +150,22 @@ const task = (): Task => ({
   workId: 'work_research',
   workRunId: 'run_research',
 });
+test('independent retries distinguish waiting, exhausted retries and approvals', async () => {
+  const { needsWorkAttention } = await import('../src/client/WorkSummary');
+  const failed: Task = { ...task(), status: 'failed', updatedAt: new Date().toISOString() };
+  const active = { ...work(), status: 'active' as const, independentFailureIds: [failed.id] };
+  assert.equal(needsWorkAttention(active, [failed]), false);
+  assert.equal(needsWorkAttention(active, [{ ...failed, automaticRetryAttempts: 2 }]), true);
+  assert.equal(
+    needsWorkAttention(active, [
+      failed,
+      { ...task(), id: 'approval', status: 'awaiting_approval' },
+    ]),
+    true,
+  );
+  assert.equal(needsWorkAttention(active, []), true);
+});
+
 function fixture(): Snapshot {
   return {
     version: 'test',

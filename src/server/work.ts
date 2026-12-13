@@ -26,7 +26,11 @@ import type { NewTask, OperationRecord } from './runtime/contract.js';
 import { id, now, type Store } from './store.js';
 import type { CapturedScheduling } from './scheduling.js';
 import { summarizeWakeups } from './work-listing.js';
-import { workTaskFailure } from './work-task-recovery.js';
+import {
+  automaticTaskRecoveryAllowed,
+  transientFailure,
+  workTaskFailure,
+} from './work-task-recovery.js';
 
 const ACTIVE = new Set<Task['status']>([
   'queued',
@@ -1190,6 +1194,7 @@ export class WorkService {
     try {
       updated = this.patchWork(work, {
         checkpoint: reviewedCheckpoint,
+        independentFailureIds: undefined,
         status: 'active',
         lastError: undefined,
         finishedByTaskId: undefined,
@@ -1206,6 +1211,15 @@ export class WorkService {
     }
     this.host.changed();
     return updated;
+  }
+
+  clearIndependentFailure(task: Task): void {
+    if (!task.workId || !task.wakeupId) return;
+    const work = this.store.get<WorkItem>('workItems', task.workId);
+    if (!work?.independentFailureIds?.includes(task.id)) return;
+    this.patchWork(work, {
+      independentFailureIds: work.independentFailureIds.filter((id) => id !== task.id),
+    });
   }
 
   taskSettled(task: Task, recovering = false): void {
@@ -1228,6 +1242,41 @@ export class WorkService {
     // when a frozen/coarse clock gives it the same timestamp as owner review.
     if (recovering && work.reviewedAt && Date.parse(task.updatedAt) <= Date.parse(work.reviewedAt))
       return;
+    if (work.independentFailureIds?.includes(task.id)) return;
+    // Only isolate a known transient failure of a reservation's own run.
+    // Stops, uncertain effects and shared completion decisions still hold the work.
+    if (
+      task.status === 'failed' &&
+      task.wakeupId &&
+      !task.stopContext &&
+      !work.completionReview &&
+      !work.finishedByTaskId &&
+      !work.checkpoint.uncertainActions.length &&
+      transientFailure(task)
+    ) {
+      const wake = this.store.get<Wakeup>('wakeups', task.wakeupId);
+      if (
+        wake?.executionMode === 'independent' &&
+        wake.workId === work.id &&
+        wake.lastTaskId === task.id &&
+        wake.status !== 'cancelled' &&
+        automaticTaskRecoveryAllowed(
+          this.store,
+          work,
+          new Set(
+            this.store
+              .list<Task>('tasks')
+              .filter((related) => related.workId === work.id)
+              .map((related) => related.id),
+          ),
+        )
+      ) {
+        this.patchWork(work, {
+          independentFailureIds: [...(work.independentFailureIds ?? []), task.id],
+        });
+        return;
+      }
+    }
     this.patchWork(work, {
       status: 'blocked',
       lastError: workTaskFailure(task),
@@ -1511,6 +1560,18 @@ export class WorkService {
       if (wake.retryAfter && Date.parse(wake.retryAfter) > stamp) continue;
       const work = this.store.get<WorkItem>('workItems', wake.workId);
       if (!work || work.status !== 'active' || room.paused || room.archived) continue;
+      if (
+        work.independentFailureIds?.some((id) => {
+          const failed = this.store.get<Task>('tasks', id);
+          return (
+            !failed ||
+            wake.executionMode !== 'independent' ||
+            failed.wakeupId === wake.id ||
+            wake.sourceTaskId === id
+          );
+        })
+      )
+        continue;
       const policy = autonomousWakeupPolicy(room.autonomousWakeups);
       if (policy.mode === 'off') continue;
       try {
