@@ -1,5 +1,7 @@
 import type { AutomationSchedule } from './schedules.js';
 
+export const RETRY_DELAYS_MS = [60_000, 180_000] as const;
+
 /** Owner-controlled room policy. Missing on older rooms means disabled. */
 export interface AutonomousWakeupPolicy {
   mode: 'off' | 'self' | 'room';
@@ -97,6 +99,8 @@ export interface WorkItem {
   createdAt: string;
   updatedAt: string;
   lastError?: string;
+  /** Failed independent runs hold their own reservation and serial successors. */
+  independentFailureIds?: string[];
   /** A closing bot task may produce its final answer but may not run more tools. */
   finishedByTaskId?: string;
   /** The owner explicitly reviewed a blocked/paused continuation at this instant. */

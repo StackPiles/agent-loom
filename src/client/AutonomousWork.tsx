@@ -23,7 +23,7 @@ import { activeStatuses, dateLabel, statusLabel, useApp } from './context';
 import { Button, Field, IconButton, Modal } from './components';
 import { taskQueueDetail, taskSchedulingInfo } from './TaskScheduling';
 import { RoomDialog } from './RoomDialog';
-import { needsWorkAttention, WorkSummary } from './WorkSummary';
+import { independentRetryPending, needsWorkAttention, WorkSummary } from './WorkSummary';
 import { WorkCompletionReview } from './WorkCompletionReview';
 import { workCompletionLabel } from './work-completion';
 
@@ -634,6 +634,22 @@ export function WorkCard({
           </p>
         </div>
       )}
+      {work.status === 'active' &&
+        work.independentFailureIds?.map((id) => {
+          const failed = data.tasks.find((task) => task.id === id);
+          return (
+            <p key={id} className="autonomous-work-notice">
+              {failed && independentRetryPending(failed)
+                ? t('自動再試行を待っています。', 'Waiting for automatic retry.')
+                : t(
+                    '失敗したタスクを確認して再開してください。',
+                    'Review and resume the failed task.',
+                  )}{' '}
+              {t('他の独立した予約は継続します。', 'Other independent reservations can continue.')}{' '}
+              {id} {failed?.error}
+            </p>
+          );
+        })}
       {work.lastError && <p className="autonomous-work-notice">{work.lastError}</p>}
       {work.status === 'paused' && (
         <p className="autonomous-work-notice">

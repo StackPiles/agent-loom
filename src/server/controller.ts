@@ -1022,7 +1022,15 @@ export class Controller implements RuntimeHost {
     if (this.closing) problem('The server is shutting down.', 503);
     this.pinLegacyWorkspaces();
     const task = required<Task>(this.store, 'tasks', taskId);
-    const resumed = this.requeueTask(task);
+    let resumed: Task;
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      resumed = this.requeueTask(task);
+      this.store.db.exec('COMMIT');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
     this.taskHistoryDirty = true;
     this.changed();
     this.startPersisted(resumed);
@@ -1051,7 +1059,7 @@ export class Controller implements RuntimeHost {
     const settings = this.store.settings();
     if (!settings.demoMode && (!settings.model.modelId || !settings.model.baseUrl))
       problem('Connect a model before resuming.', 409);
-    return this.store.patch<Task>('tasks', task.id, {
+    const resumed = this.store.patch<Task>('tasks', task.id, {
       status: 'queued',
       error: undefined,
       stopContext: undefined,
@@ -1064,6 +1072,8 @@ export class Controller implements RuntimeHost {
       keepVisible: undefined,
       updatedAt: now(),
     });
+    this.work.clearIndependentFailure(task);
+    return resumed;
   }
 
   tickWork(): void {
@@ -1114,7 +1124,7 @@ export class Controller implements RuntimeHost {
       let queued: Task[];
       this.store.db.exec('BEGIN IMMEDIATE');
       try {
-        this.work.activateForAutomaticRetry(work);
+        if (work.status === 'blocked') this.work.activateForAutomaticRetry(work);
         queued = tasks.map((task) => {
           const held = this.waitingForContext(task.roomId, task.botId, task.workspacePath);
           const resumed = this.requeueTask(

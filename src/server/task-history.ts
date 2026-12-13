@@ -12,6 +12,12 @@ function reviewedAfter(reviewedAt: string | undefined, updatedAt: string): boole
   return Number.isFinite(review) && Number.isFinite(operation) && review >= operation;
 }
 
+export function isChromePreflightTimeout(message?: string): boolean {
+  return /^The Chrome operation timed out\. No page action was issued; obtain a fresh snapshot before continuing\. Stage: preflight; elapsed: \d+ ms\.$/.test(
+    message ?? '',
+  );
+}
+
 export function operationNeedsReview(
   operation: OperationRecord,
   work: Pick<WorkItem, 'reviewedAt'>,
@@ -26,6 +32,10 @@ export function operationNeedsReview(
     Number.isFinite(Date.parse(operation.uncertainty.reviewedAt));
   if (operation.uncertainty && !mailReviewed) return true;
   if (operation.status === 'failed') {
+    // Chrome's preflight timeout is recorded before dispatch. An issued or
+    // unclassified action must still be reviewed, even for the same tool.
+    if (operation.toolName === 'browser_use' && isChromePreflightTimeout(operation.result))
+      return false;
     // A stale memory replacement is rejected by the version check before writing.
     if (
       operation.toolName === 'save_memory' &&

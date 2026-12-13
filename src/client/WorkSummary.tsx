@@ -1,15 +1,32 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Task } from '../shared/types';
-import type { WorkItem } from '../shared/work';
+import { RETRY_DELAYS_MS, type WorkItem } from '../shared/work';
 import { formatScheduleInstant } from '../shared/schedules';
 import { activeStatuses, dateLabel, useApp } from './context';
 import { workCompletionLabel } from './work-completion';
+
+export function independentRetryPending(task: Task): boolean {
+  const delay = RETRY_DELAYS_MS[task.automaticRetryAttempts ?? 0];
+  // Show the alert again if a safety check or policy prevents dispatch.
+  return (
+    task.status === 'failed' &&
+    !task.archivedAt &&
+    delay !== undefined &&
+    Date.now() < Date.parse(task.updatedAt) + delay + 10_000
+  );
+}
 
 export function needsWorkAttention(work: WorkItem, tasks: readonly Task[]): boolean {
   if (work.status === 'completed' || work.status === 'cancelled') return false;
   return (
     work.status === 'blocked' ||
+    Boolean(
+      work.independentFailureIds?.some((id) => {
+        const task = tasks.find((item) => item.id === id);
+        return !task || !independentRetryPending(task);
+      }),
+    ) ||
     work.completionReview?.status === 'needs_review' ||
     Boolean(work.completionReview?.lastError) ||
     work.checkpoint.uncertainActions.length > 0 ||
@@ -68,6 +85,9 @@ export function WorkSummary({ work, children }: { work: WorkItem; children: Reac
   const needsAttention = needsWorkAttention(work, data.tasks);
   const label =
     workCompletionLabel(work, locale) ||
+    (work.status === 'active' && work.independentFailureIds?.length && !needsAttention
+      ? t('自動再試行待ち', 'Waiting for automatic retry')
+      : undefined) ||
     {
       active: approval
         ? t('承認待ち', 'Awaiting approval')

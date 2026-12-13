@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.4 — 2026-12-13
+
+- Retry recognized model output and tool call format errors across providers using the existing two-attempt limit. Chrome timeouts confirmed to occur before dispatch no longer prevent recovery. Uncertain page actions and pending approvals still require review.
+- Keep unrelated independent reservations running during safe retries. Show when an independent task is waiting for a retry or needs attention.
+
 ## 0.24.3 — 2026-12-12
 
 - Keep the dedicated Chrome upload session when reconnection is cancelled. If its temporary directory is missing, the next connection creates a fresh one for the same running browser without replaying page actions.

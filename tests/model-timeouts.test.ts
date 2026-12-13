@@ -763,3 +763,36 @@ test(
     assert.equal(connections, 1);
   },
 );
+
+test('model output parsing failures are retryable independent of provider or encoding', async () => {
+  for (const [message, expected] of [
+    ['Malformed Qwen4 tool call: text outside a parameter', true],
+    ['Invalid function_call arguments: missing delimiter', true],
+    ['Failed to parse structured output', true],
+    ['Model output does not match the expected schema', true],
+    ['Output format error: expected XML', true],
+    ['MALFORMED_FUNCTION_CALL', true],
+    ['Unexpected end of JSON input', true],
+    ['Invalid JSON', true],
+    ['Invalid tool_call_id: unexpected response', false],
+    ['Invalid tool_call schema', false],
+    ['Invalid request: malformed tool call', false],
+    ['Error parsing tool result', false],
+    ['Invalid JSON in configuration file', false],
+    ['401 Unauthorized', false],
+  ] as const) {
+    const response = request(
+      'https://fixture.invalid/unused',
+      { responseTimeoutMs: 2000, idleTimeoutMs: 300 },
+      undefined,
+      async () =>
+        new Response(
+          'data: ' + JSON.stringify({ error: { message, type: 'model_error' } }) + '\n\n',
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+    );
+    const result = await response.result();
+    assert.equal(result.stopReason, 'error');
+    assert.equal(isRetryableModelFailure(result), expected, result.errorMessage);
+  }
+});
