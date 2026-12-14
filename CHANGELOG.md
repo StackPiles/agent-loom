@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.5 — 2026-12-14
+
+- Keep the open Inbox reply, including pending image attachments and retry information, when visiting another view in the same tab. Return to the draft when reopening Inbox. Sending successfully or cancelling clears it. Reloading the page or signing out ends the draft session.
+
 ## 0.24.4 — 2026-12-13
 
 - Retry recognized model output and tool call format errors across providers using the existing two-attempt limit. Chrome timeouts confirmed to occur before dispatch no longer prevent recovery. Uncertain page actions and pending approvals still require review.
