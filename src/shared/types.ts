@@ -300,6 +300,8 @@ export interface Task {
   /** One business occurrence, including its one-time continuations. */
   workRunId?: string;
   wakeupId?: string;
+  /** Server-captured policy at admission, inherited by handoffs. */
+  workPolicy?: { guidance: number; wakeupId?: string; reservation: number };
   output: string;
   /** Browser-only projection: the complete saved output is fetched on demand. */
   browserOutputLength?: number;
@@ -485,6 +487,8 @@ export interface NotificationReplyContext {
 }
 export interface Notification {
   id: string;
+  workProposalId?: string;
+  workProposalStatus?: 'pending' | 'accepted' | 'declined';
   title: string;
   body: string;
   roomId?: string;

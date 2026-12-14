@@ -233,3 +233,126 @@ test(
     assert.deepEqual(f.readWork(), before);
   },
 );
+
+test(
+  'real Pi receives the active decision, evaluated method and evidence even after newer trials, then forgets a corrected method',
+  { timeout: 30_000 },
+  async (t) => {
+    const f = await fixture(t);
+    const edit = (input: unknown) => f.controller.plans.edit(f.readWork().id, input);
+    const plan = () => f.readWork();
+    f.controller.decisions.apply(plan().id, {
+      requestId: crypto.randomUUID(),
+      change: {
+        action: 'guide',
+        baseVersion: 0,
+        targets: [],
+        instruction: 'Check internally first',
+        reason: 'New policy',
+      },
+    });
+    edit({
+      operation: 'objective',
+      baseRevision: plan().revision,
+      objective: {
+        goal: 'Confirm receipt',
+        question: 'Does a shorter subject work?',
+        criteria: 'A dated acknowledgment',
+        unknown: 'Other clients',
+      },
+    });
+    const predict = (label: string) =>
+      edit({
+        operation: 'predict',
+        baseRevision: plan().revision,
+        forecast: {
+          hypothesis: label,
+          method: 'Short subject',
+          prediction: label,
+          measure: 'Count of receipts',
+          reviewWhen: 'In a week',
+          required: false,
+        },
+      }).trial!;
+    const first = predict('First attempt');
+    edit({
+      operation: 'observe',
+      baseRevision: 1,
+      trialId: first.id,
+      observation: { outcome: 'missed', value: 0, evidence: 'No receipt in inbox' },
+    });
+    edit({
+      operation: 'decide',
+      baseRevision: 2,
+      trialId: first.id,
+      choice: {
+        action: 'change',
+        reason: 'No one confirmed',
+        nextStep: 'TEST A PLAIN HEADING',
+        appliesWhen: 'Weekly report',
+        limitations: 'Small sample',
+      },
+    });
+    for (let n = 0; n < 10; n++) predict('Newer ' + n);
+    const result = await f.run('WORK_CONTEXT_METHOD');
+    const parsed = currentWork(result) as ReturnType<typeof currentWork> & {
+      currentOwnerGuidance: { instruction: string };
+      evaluatedApproach?: { nextStep: string };
+      currentPlan: {
+        question: string;
+        trials: { id: string; value?: number }[];
+        missedTrials: string[];
+      };
+    };
+    assert.equal(parsed.currentOwnerGuidance.instruction, 'Check internally first');
+    assert.equal(parsed.currentPlan.question, 'Does a shorter subject work?');
+    assert.equal(parsed.evaluatedApproach?.nextStep, 'TEST A PLAIN HEADING');
+    assert.ok(parsed.currentPlan.trials.length <= 6);
+    assert.equal(parsed.currentPlan.trials.find((row) => row.id === first.id)?.value, 0);
+    assert.deepEqual(parsed.currentPlan.missedTrials, [first.id]);
+    edit({
+      operation: 'observe',
+      baseRevision: 3,
+      trialId: first.id,
+      observation: {
+        outcome: 'supported',
+        value: 1,
+        evidence: 'Receipt found',
+        correction: 'The message was in another folder',
+      },
+    });
+    const corrected = currentWork(await f.run('WORK_CONTEXT_CORRECTED')) as typeof parsed;
+    assert.equal(corrected.evaluatedApproach, undefined);
+    assert.deepEqual(corrected.currentPlan.missedTrials, []);
+    assert.equal(corrected.currentPlan.trials.find((row) => row.id === first.id)?.value, 1);
+    assert.doesNotMatch(JSON.stringify(corrected), /TEST A PLAIN HEADING/);
+    edit({
+      operation: 'decide',
+      baseRevision: 4,
+      trialId: first.id,
+      choice: {
+        action: 'keep',
+        reason: 'One confirmed',
+        nextStep: 'VERIFY AGAIN',
+        appliesWhen: 'Weekly report',
+        limitations: 'Small sample',
+      },
+    });
+    f.controller.decisions.apply(plan().id, {
+      requestId: crypto.randomUUID(),
+      change: {
+        action: 'guide',
+        baseVersion: 1,
+        targets: [],
+        instruction: 'Prepare internal drafts only',
+        reason: 'New scope',
+      },
+    });
+    assert.equal(plan().approach, undefined);
+    assert.equal(
+      f.controller.plans.read(plan().id).trials.find((t) => t.id === first.id)?.entries.length,
+      4,
+    );
+    assert.ok(result.tools?.some((tool) => tool.function.name === 'work_plan'));
+  },
+);

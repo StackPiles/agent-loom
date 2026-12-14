@@ -1,4 +1,5 @@
 import { constants, createReadStream } from 'node:fs';
+import { validateSavedPlan } from './work-plan-archive.js';
 import {
   chmod,
   lstat,
@@ -770,6 +771,7 @@ const archivedStopContextSchema = z
     actorId: completionId.optional(),
     workId: completionId.optional(),
     causeTaskId: completionId.optional(),
+    decisionId: completionId.optional(),
     at: completionTimestamp,
     detail: z.string().max(4000).optional(),
   })
@@ -777,7 +779,9 @@ const archivedStopContextSchema = z
 const archivedCompletionItemSchema = z
   .object({
     id: z.string().min(1).max(200),
-    kind: z.enum(['task', 'wakeup', 'check']),
+    kind: z.enum(['task', 'wakeup', 'check', 'trial']),
+    trialId: completionId.optional(),
+    required: z.boolean().optional(),
     label: z.string().min(1).max(2000),
     taskId: completionId.optional(),
     wakeupId: completionId.optional(),
@@ -850,6 +854,19 @@ function validateWorkCompletionMetadata(
     )
       return invalid();
     const work = stop.workId ? read('workItems', stop.workId) : undefined;
+    if (stop.decisionId) {
+      const decision = read('workDecisions', stop.decisionId);
+      if (
+        stop.reason !== 'work_superseded' ||
+        stop.actorType !== 'owner' ||
+        !decision ||
+        decision.roomId !== value.roomId ||
+        decision.workId !== value.workId ||
+        !Array.isArray(decision.stoppedTaskIds) ||
+        !decision.stoppedTaskIds.includes(value.id)
+      )
+        return invalid();
+    }
     const cause = stop.causeTaskId ? read('tasks', stop.causeTaskId) : undefined;
     if (
       (work && work.roomId !== value.roomId) ||
@@ -870,6 +887,8 @@ function validateWorkCompletionMetadata(
   ) => {
     if (new Set(items.map((item) => item.id)).size !== items.length) return invalid();
     for (const item of items) {
+      if (item.kind !== 'trial' && (item.trialId !== undefined || item.required !== undefined))
+        return invalid();
       if (item.kind === 'task') {
         if (
           !item.taskId ||
@@ -897,11 +916,30 @@ function validateWorkCompletionMetadata(
           item.taskId !== undefined ||
           item.id !== `wakeup:${item.wakeupId}` ||
           (item.status !== undefined &&
-            !['scheduled', 'dispatched', 'missed', 'cancelled'].includes(item.status)) ||
+            !['scheduled', 'held', 'dispatched', 'missed', 'cancelled'].includes(item.status)) ||
           !inScope(read('wakeups', item.wakeupId), workId)
         )
           return invalid();
         if (item.lastTaskId && !inScope(read('tasks', item.lastTaskId), workId)) return invalid();
+      } else if (item.kind === 'trial') {
+        const trial = item.trialId ? read('workTrials', item.trialId) : undefined;
+        if (
+          !trial ||
+          trial.roomId !== value.roomId ||
+          item.id !== 'trial:' + item.trialId ||
+          (trial.workId !== workId &&
+            trial.followUpWorkId !== workId &&
+            !(
+              Array.isArray(trial.entries) &&
+              trial.entries.some((entry) => entry.followUpWorkId === workId)
+            )) ||
+          !item.revision ||
+          item.taskId ||
+          item.wakeupId ||
+          item.lastTaskId ||
+          item.required !== (trial.forecast as { required?: boolean })?.required
+        )
+          return invalid();
       } else {
         const hash = createHash('sha256').update(item.label).digest('hex').slice(0, 24);
         if (
@@ -1360,6 +1398,8 @@ export async function inspectArchiveDatabase(
       validateImageMetadata(row.kind, value);
       validateTaskInputMetadata(row.kind, value, readSavedRecord);
       validateWorkCompletionMetadata(row.kind, value, readSavedRecord);
+      if (!validateSavedPlan(row.kind, value, readSavedRecord))
+        reject('The archive contains invalid work decisions, objective links or trial evidence.');
       if (row.kind === 'taskInputs') {
         const taskId = value.taskId as string;
         const group = taskInputCounts.get(taskId) ?? {

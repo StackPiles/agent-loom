@@ -60,6 +60,7 @@ import { TaskDetailsProvider } from './TaskRecovery';
 import { GeneratedImages } from './GeneratedImages';
 import { RoomActivity } from './RoomActivity';
 import { RoomWorkSummary } from './AutonomousWork';
+import { WorkPlan } from './WorkPlan';
 import { useChatScroll } from './useChatScroll';
 import { NotificationReplyQuote } from './NotificationReplyQuote';
 import { useChatImages } from './useChatImages';
@@ -1213,6 +1214,31 @@ function ChatContent({ room, focusMode = false, onOpenActivity }: ChatProps) {
               onMode={changeTaskInputMode}
             />
           )}
+          {taskInputTarget &&
+            inputTask?.workId &&
+            inputTaskEligible &&
+            !sending &&
+            (data.workItems ?? [])
+              .filter((w) => w.id === inputTask.workId && w.roomId === room.id)
+              .map((work) => (
+                <WorkPlan
+                  key={inputTask.id}
+                  compact
+                  work={work}
+                  initialText={draft}
+                  initialWakeupId={inputTask.wakeupId ?? inputTask.workPolicy?.wakeupId}
+                  onApplied={({ change }) => {
+                    if (
+                      !draftImages.length &&
+                      'instruction' in change &&
+                      draft.trim() === change.instruction
+                    )
+                      updateDrafts((current) =>
+                        current[room.id] === draft ? { ...current, [room.id]: '' } : current,
+                      );
+                  }}
+                />
+              ))}
           <form
             className={`composer${imageDragActive ? ' composer-image-drag' : ''}`}
             onSubmit={(e) => {

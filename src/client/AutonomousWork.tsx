@@ -25,6 +25,7 @@ import { taskQueueDetail, taskSchedulingInfo } from './TaskScheduling';
 import { RoomDialog } from './RoomDialog';
 import { independentRetryPending, needsWorkAttention, WorkSummary } from './WorkSummary';
 import { WorkCompletionReview } from './WorkCompletionReview';
+import { WorkPlan } from './WorkPlan';
 import { workCompletionLabel } from './work-completion';
 
 function isSettled(work: WorkItem) {
@@ -163,6 +164,13 @@ export function AutonomousWorkSection({
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   const settled = works.filter(isSettled);
   const current = works.filter((work) => !isSettled(work));
+  const groups = new Map<string, WorkItem[]>();
+  for (const item of current) {
+    const groupId = item.objectiveWorkId ?? item.id;
+    if (!groups.has(groupId)) groups.set(groupId, []);
+    if (item.id === groupId) groups.get(groupId)!.unshift(item);
+    else groups.get(groupId)!.push(item);
+  }
   const rooms = data.rooms.filter(
     (room) => !room.archived && !room.deletion && (!roomId || room.id === roomId),
   );
@@ -173,8 +181,8 @@ export function AutonomousWorkSection({
           <h2>{t('継続中の仕事', 'Ongoing work')}</h2>
           <p>
             {t(
-              'ボットが起床予約を通じて続ける仕事です。仕事名を押すと、進捗や予約、操作を確認できます。',
-              'Work that bots carry forward through wake-ups. Open a work item to review progress, wake-ups and controls.',
+              '仕事名を押すと、進捗・方針・予約・試行の結果を確認できます。',
+              'Open a work item to review progress, policy, reservations and trial results.',
             )}
           </p>
         </div>
@@ -212,11 +220,23 @@ export function AutonomousWorkSection({
       )}
       {current.length ? (
         <div className="autonomous-work-list">
-          {current.map((work) => (
-            <WorkSummary key={work.id} work={work}>
-              <WorkCard work={work} />
-            </WorkSummary>
-          ))}
+          {Array.from(groups, ([id, items]) => {
+            const root = works.find((w) => w.id === id && w.roomId === items[0].roomId);
+            const cards = items.map((work) => (
+              <WorkSummary key={work.id} work={work}>
+                <WorkCard work={work} />
+              </WorkSummary>
+            ));
+            return root?.objective ? (
+              <section key={id} className="plan-group">
+                <strong>{root.objective.goal}</strong>
+                <p>{root.objective.question}</p>
+                {cards}
+              </section>
+            ) : (
+              cards
+            );
+          })}
         </div>
       ) : (
         <p className="autonomous-work-empty">
@@ -444,6 +464,7 @@ export function WorkCard({
         </span>
       </header>
       <p className="autonomous-work-purpose">{work.purpose}</p>
+      <WorkPlan work={work} />
       {sourceWork && (
         <div className="autonomous-work-follow-up">
           <span>{t('引き継ぎ元：', 'Saved from: ')}</span>
@@ -577,7 +598,11 @@ export function WorkCard({
           )}
           {checkpoint.nextStep && (
             <>
-              <dt>{t('次に行うこと', 'Next step')}</dt>
+              <dt>
+                {work.decisionVersion !== work.checkpointPolicyVersion || work.approach
+                  ? t('進捗保存時の予定', 'Step at checkpoint')
+                  : t('次に行うこと', 'Next step')}
+              </dt>
               <dd>{checkpoint.nextStep}</dd>
             </>
           )}

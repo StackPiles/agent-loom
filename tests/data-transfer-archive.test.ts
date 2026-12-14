@@ -2743,3 +2743,106 @@ test('oversized SQLite values are rejected before loading or parsing saved JSON'
   await encodeArchive(filename, capsule);
   await rejectedImport(f, filename, /oversized database record/i, 413);
 });
+
+test('held reservations, decisions, proposal evidence and essential trial checks survive transfer without resuming', async (t) => {
+  const f = await fixture(t);
+  const store = new Store(f.source);
+  const c = new Controller(store);
+  const workId = 'work_fixture';
+  let trialId: string, proposalId: string;
+  try {
+    const blocked = store.get<WorkItem>('workItems', workId)!;
+    const w = c.work.resume(workId, {
+      ...blocked.checkpoint,
+      uncertainActions: [],
+      pendingChecks: [],
+    });
+    const source = store.patch<Task>('tasks', 'task_fixture', {
+      kind: 'chat',
+      status: 'running',
+      rootTaskId: 'task_fixture',
+      depth: 0,
+    });
+    c.plans.edit(workId, {
+      operation: 'objective',
+      baseRevision: w.revision,
+      objective: { goal: 'Goal', criteria: 'Receipt', question: 'Did it arrive?' },
+    });
+    const { trial } = c.editWorkPlan(source.id, workId, {
+      operation: 'predict',
+      baseRevision: w.revision + 1,
+      forecast: {
+        hypothesis: 'Receipt',
+        method: 'Inspect record',
+        prediction: 'Confirmed',
+        measure: 'Receipt log',
+        reviewWhen: 'Tomorrow',
+        required: true,
+      },
+    });
+    trialId = trial!.id;
+    c.editWorkPlan(source.id, workId, {
+      operation: 'observe',
+      trialId,
+      baseRevision: 1,
+      observation: {
+        outcome: 'unavailable',
+        evidence: 'Log not ready',
+        recheck: 'After the maintenance window',
+      },
+    });
+    const { proposal } = c.editWorkPlan(source.id, workId, {
+      operation: 'propose',
+      impact: 'Wait',
+      change: {
+        baseVersion: 0,
+        action: 'hold',
+        targets: [{ id: 'wake_fixture', revision: 1 }],
+        reason: 'Pause review',
+      },
+    });
+    proposalId = proposal!.id;
+    c.decisions.resolve(proposalId, 'accept');
+    store.patch('tasks', source.id, { status: 'completed' });
+    const review = await c.work.completeWork(workId);
+    assert.equal(review.completionReview?.items.find((i) => i.trialId === trialId)?.required, true);
+  } finally {
+    store.close();
+  }
+  await rejectedDatabaseChange(f, /work decisions|work completion/, (db) => {
+    const trial = saved(db, 'workTrials', trialId)!;
+    db.prepare("UPDATE objects SET data=? WHERE kind='workTrials' AND id=?").run(
+      JSON.stringify({ ...trial, roomId: 'room_external' }),
+      trialId,
+    );
+  });
+  await rejectedDatabaseChange(f, /work decisions/, (db) => {
+    const wake = saved(db, 'wakeups', 'wake_fixture')!;
+    db.prepare("UPDATE objects SET data=? WHERE kind='wakeups' AND id='wake_fixture'").run(
+      JSON.stringify({ ...wake, status: 'scheduled' }),
+    );
+  });
+  await exportFixture(f);
+  await importFixture(f);
+  const restored = new Store(f.stage);
+  try {
+    const controller = new Controller(restored);
+    const plan = controller.plans.read(workId);
+    assert.equal(plan.work.status, 'paused');
+    assert.equal(plan.work.guidance, undefined);
+    assert.equal(plan.work.objective?.criteria, 'Receipt');
+    assert.equal(plan.trials[0].id, trialId);
+    assert.equal(plan.trials[0].entries[0].kind, 'observation');
+    assert.equal(plan.proposals[0].status, 'accepted');
+    assert.equal(plan.decisions[0].proposalId, proposalId);
+    const before = restored.list('tasks').length;
+    controller.work.tick();
+    assert.equal(restored.list('tasks').length, before);
+    assert.equal(
+      restored.get<{ id: string; status: string }>('wakeups', 'wake_fixture')?.status,
+      'held',
+    );
+  } finally {
+    restored.close();
+  }
+});

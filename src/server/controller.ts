@@ -21,7 +21,10 @@ import type {
   TaskInputResult,
   WorkItem,
 } from '../shared/types.js';
-import { WorkService, type WakeupInput, type WorkInput } from './work.js';
+import { WorkService, type WakeupInput, type WorkInput, type CreateWorkInput } from './work.js';
+import { WorkPlans } from './work-plans.js';
+import type { WorkPlanEdit } from '../shared/work-plans.js';
+import { WorkDecisions, runningOperation } from './work-decisions.js';
 import type { WakeupListOptions } from '../shared/work.js';
 import { SchedulingService, type PriorityRequest } from './scheduling.js';
 import type {
@@ -117,6 +120,8 @@ export class Controller implements RuntimeHost {
   private readonly learning: LearningStore;
   private readonly scheduling: SchedulingService;
   readonly work: WorkService;
+  readonly decisions = new WorkDecisions(this);
+  readonly plans: WorkPlans;
   constructor(readonly store: Store) {
     this.dataDir = store.dataDir;
     this.learning = new LearningStore(store);
@@ -136,6 +141,7 @@ export class Controller implements RuntimeHost {
       captureScheduling: (taskId) => this.scheduling.capture(taskId),
       inheritScheduling: (taskId, captured) => this.scheduling.inherit(taskId, captured),
     });
+    this.plans = new WorkPlans(store, this.work, this.changed);
     this.events.setMaxListeners(100);
     // Older tasks predate per-room roots. Capture the root before any setting can
     // be edited, so an interrupted operation cannot be replayed in a new folder.
@@ -1234,6 +1240,20 @@ export class Controller implements RuntimeHost {
       ...(uncertainty ? { uncertainty } : {}),
       id: operation.key,
     });
+    if (
+      operation.status !== 'started' &&
+      this.store.get<Task>('tasks', operation.taskId)?.stopContext?.decisionId
+    ) {
+      queueMicrotask(() => {
+        const task = this.store.get<Task>('tasks', operation.taskId);
+        if (
+          task?.stopContext?.decisionId &&
+          ACTIVE.has(task.status) &&
+          !runningOperation(this.store, task.id)
+        )
+          void this.stop(task.id, task.stopContext).catch(this.changed);
+      });
+    }
     this.taskHistoryDirty = true;
     this.changed();
   }
@@ -1254,6 +1274,23 @@ export class Controller implements RuntimeHost {
   }
   manageWork(taskId: string, input: WorkInput) {
     return this.work.manageWork(taskId, input);
+  }
+  createWork(taskId: string, input: CreateWorkInput) {
+    return this.work.createWork(taskId, input);
+  }
+  readWorkPlan(taskId: string, workId: string, page?: number) {
+    return this.plans.read(workId, page, taskId);
+  }
+  readWorkTrial(taskId: string, workId: string, trialId: string, page?: number) {
+    return this.plans.readTrial(taskId, workId, trialId, page);
+  }
+  editWorkPlan(taskId: string, workId: string, input: WorkPlanEdit) {
+    const result = this.plans.edit(workId, input, taskId);
+    this.runtime?.refreshScheduling?.();
+    return result;
+  }
+  workPlanContext(taskId: string) {
+    return this.plans.context(taskId);
   }
   recordUncertainWorkMail(taskId: string, operationKey: string, draftId: string) {
     this.work.recordUncertainMail(taskId, operationKey, draftId);

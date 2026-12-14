@@ -30,6 +30,8 @@ export interface TaskStopContext {
   actorId?: string;
   workId?: string;
   causeTaskId?: string;
+  /** Identifies an owner policy change, distinct from dismissal during completion review. */
+  decisionId?: string;
   at: string;
   detail?: string;
 }

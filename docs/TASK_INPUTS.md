@@ -1,5 +1,7 @@
 # Additional instructions to an active task
 
+For a change that should outlive this task, open [the policy editor](WORK_PLANS.md) from a work-linked task or its work card. Ordinary additional instructions retain their original scope. An accepted policy can use the same immediate-input barrier to replan an eligible task.
+
 Select **Add instruction** on an active task, write in the existing chat composer, and send. The target bot and task appear above the input while composing. Once Loom confirms acceptance, it clears the submitted draft and closes that target card if there is no newer draft or attachment. The next empty composer is ready for an ordinary new request. You can also clear the target manually.
 
 This feature requires a connected conversation model. The fixed demo script does not interpret additional instructions. Learning reviews remain separate from owner-directed task inputs.

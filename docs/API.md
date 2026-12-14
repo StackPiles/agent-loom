@@ -53,6 +53,16 @@ Snapshots retain archived tasks. The client omits them from the standalone chat 
 
 ## Autonomous work and wake-ups
 
+Version 0.25 adds [work plans, versioned decisions and outcome review](WORK_PLANS.md). Full histories are requested separately. The state snapshot carries the active policy, objective link, evaluated method and counts, plus proposal references on notifications.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/work-items/:id/plan?page=0` | Work and objective, paged trial, decision and proposal records, shared lessons and `more` |
+| `POST /api/work-items/:id/plan` | Record an owner objective, link, forecast, observation or method decision. No bot impersonation or calendar creation. |
+| `POST /api/work-items/:id/decisions` | Apply `{requestId,change,locale?,expectedTaskIds?}` and return a durable decision with affected tasks and reservation versions. |
+| `GET /api/work-proposals/:id` | Inspect the proposal, live targets, stale state and affected task IDs. |
+| `POST /api/work-proposals/:id` | Resolve `{answer,locale?,expectedTaskIds?}` using `accept` or `decline`. A reply is a separate operation. |
+
 `PATCH /api/wakeups/:id/execution-mode` accepts `{baseRevision, executionMode}` for a scheduled reservation and returns its updated record. Supported modes are `serial` (default) and `independent`. The bot tool `manage_wakeup` accepts the same optional mode on upsert. Snapshots and patches expose `wakeupOccurrences` with the reservation, reserved instant, first observation, and task ID after admission. Join the task to read start and completion times and queue diagnostics.
 
 
@@ -84,7 +94,7 @@ Only the owner configures this policy. Setting off or narrowing room to self pau
 
 `WorkItem` contains `id`, `roomId`, `name`, `purpose`, `kind:'task'|'standing'`, `status:'active'|'paused'|'blocked'|'completed'|'cancelled'`, `createdByBotId`, `sourceTaskId`, `scope`, `workspacePath`, `checkpoint`, `revision`, `createdAt`, `updatedAt`, and optional `lastError`, `finishedByTaskId`, `reviewedAt`. `scope` is captured from the owner's room description and bot role; it is not a tool-supplied permission grant. Workspace and provenance are server-owned.
 
-`Wakeup` contains `id`, `workId`, `roomId`, `botId`, `createdByBotId`, `sourceTaskId`, `key`, `reason`, `prompt`, `schedule`, `status:'scheduled'|'dispatched'|'missed'|'cancelled'`, `workRunId`, `revision`, `createdAt`, `updatedAt`; optional runtime fields include `nextRunAt`, `lastRunAt`, `lastTaskId`, `lastError`, `retryAfter`, and `cancelledBy:'owner'|'bot'`. Its `schedule` uses the same once/daily/weekly shape as calendar automation. Stable keys are scoped to work, author and target.
+`Wakeup` contains `id`, `workId`, `roomId`, `botId`, `createdByBotId`, `sourceTaskId`, `key`, `reason`, `prompt`, `schedule`, `status:'scheduled'|'held'|'dispatched'|'missed'|'cancelled'`, `workRunId`, `revision`, `createdAt`, `updatedAt`; optional runtime fields include `nextRunAt`, `lastRunAt`, `lastTaskId`, `lastError`, `retryAfter`, and `cancelledBy:'owner'|'bot'`. Its `schedule` uses the same once/daily/weekly shape as calendar automation. Stable keys are scoped to work, author and target.
 
 Tasks gain optional `workId`, `workRunId`, and `wakeupId`. The work identifies the purpose; the run identifies one occurrence. One-time continuations and handoffs preserve the run, while each recurring calendar occurrence starts a new run. An already bound task cannot switch work identity. A new work binds its caller and unbound descendants, without adopting its parent, siblings or separately bound descendant work. When `maxHandoffs` is finite, assignment work counts continuation/handoff tasks across that occurrence's original root instead of restarting the budget at each reservation. Standing work uses the rolling room admission cap.
 
@@ -130,19 +140,21 @@ New intentional task stops retain `Task.stopContext` with `reason`, `actorType`,
 
 ### Model tools
 
+`start_work` creates a work item without scheduling. `work_plan` supports `read`, `objective`, `link`, `predict`, `observe`, `decide` and `propose`. See the [version rules and payloads](WORK_PLANS.md). A policy proposal never grants a tool approval.
+
 | Tool            | Arguments and result                                                                                                                                                                                                       |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_wakeups`  | `{workId?,wakeupId?,includeFinished?,cursor?,limit?}` → current-room summaries or full details, with `currentTimeUtc`, `policy` and explicit completeness/pagination fields; room summaries also identify `currentWorkId`. |
 | `manage_wakeup` | Upsert or cancel a reservation with its work/wake-up identity, stable key, schedule, instructions and current `baseRevision`; returns `{work,wakeup}`.                                                                     |
 | `manage_work`   | Update, complete or cancel a work item with `workId`, `baseRevision`, optional `checkpoint` and optional completion decisions; returns `WorkItem`. Update requires a complete checkpoint.                                  |
 
-`list_wakeups({})` returns only nonterminal work and scheduled reservations by default. Room summary pages contain at most 20 records per collection and 32 KiB of serialized UTF-8 JSON, even with multibyte or escaped text. Set `includeFinished:true` to include historical statuses. Continue with the returned cursor; it retains the room/filter scope. Totals, omitted finished counts, `hasMore` and `nextCursor` distinguish an empty collection from a partial result. Shortened text uses explicit `*Excerpt` names, and `recordsComplete:false` marks room summary records.
+`list_wakeups({})` returns only nonterminal work and scheduled or held reservations by default. Room summary pages contain at most 20 records per collection and 32 KiB of serialized UTF-8 JSON, even with multibyte or escaped text. Set `includeFinished:true` to include historical statuses. Continue with the returned cursor; it retains the room/filter scope. Totals, omitted finished counts, `hasMore` and `nextCursor` distinguish an empty collection from a partial result. Shortened text uses explicit `*Excerpt` names, and `recordsComplete:false` marks room summary records.
 
 `list_wakeups({workId})` returns that complete work record/checkpoint plus a page of reservation summaries, including historical reservations by default. Continue with the same `workId` and cursor. `workItemsComplete:true` and `wakeupsComplete:false` distinguish the two collections. `list_wakeups({wakeupId})` returns one complete reservation and its complete work, with both completeness flags true. Full requested details are not truncated to the summary byte cap. Cross-room identities and cursors are rejected.
 
 Before a model call replaces a checkpoint, it must have received the complete work record at that revision through a detail read or successful management call in the current execution. Read `list_wakeups({workId})`, retain unchanged checkpoint fields, then write with that revision. The same full-read requirement applies before replacing the prompt or reason of an existing reservation: read `list_wakeups({wakeupId})`. New reservations and updates omitting those fields retain their normal behavior. Missing/stale full reads fail before a new operation is journaled or any state is changed; already completed operation receipts remain recoverable. These model-tool guards do not change owner HTTP API semantics.
 
-The first upsert requires a name, purpose, full checkpoint, stable key, reason, instructions and calendar schedule; `workKind` defaults to `task`, and the target defaults to the acting bot. The server creates provenance and binds work identity. Subsequent upserts keep the work's name/purpose/kind; use `manage_work` for checkpoint changes. Existing reservation fields may supply an omitted schedule, reason or prompt. Reservation keys match `/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/`; identifiers/name/handle allow 160 characters, purpose 4,000, reason 2,000 and prompt 16,000.
+An upsert that creates new work requires a name, purpose, full checkpoint, stable key, reason, instructions and calendar schedule; `workKind` defaults to `task`, and the target defaults to the acting bot. The server creates provenance and binds work identity. Subsequent upserts keep the work's name/purpose/kind; use `manage_work` for checkpoint changes. Existing reservation fields may supply an omitted schedule, reason or prompt. Reservation keys match `/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/`; identifiers/name/handle allow 160 characters, purpose 4,000, reason 2,000 and prompt 16,000.
 
 For direct root chat tasks, the compatibility call `manage_automation` with `{operation:'create',kind:'schedule',name,prompt,schedule,botHandle?}` also creates work and a wake-up through this service. It returns `{work,wakeup,note}`, not an `Automation` or `automationId`. Room policy, target scope, minimum lead time, room limits and work stops apply at the write boundary; no approval is requested and an off policy cannot be bypassed. `enabled:false` is rejected rather than silently scheduling a disabled draft; use the owner editor for such drafts. The same 16,000-character wake-up prompt limit applies without truncation. A newly bound once schedule uses assignment work; a newly bound daily/weekly schedule uses standing work. An already bound task retains its original work identity, kind and checkpoint. Use `list_wakeups`, `manage_wakeup` and `manage_work` with the returned identities and current revisions for later changes.
 

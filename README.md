@@ -32,6 +32,10 @@ The browser UI and application server run on your machine. Your inference server
 
 New memories and skills default to the current room. Version 0.18.0 also assigns existing all-room records to their proven source room; records with uncertain origins are retained in an archived holding room for reassignment in **Memory & skills**. Content and history are preserved. See [upgrade behavior and retained originals](docs/LEARNING.md#existing-installations).
 
+## Adjust ongoing work
+
+Open **Ongoing work** to review a decision before it affects reservations. For example, hold delivery while the team keeps drafting. Link projects to one objective and track the forecasts that could change how the team works. Compare evidence later, see the next step and review changes to your conditions in the Inbox. [Work plans and examples](docs/WORK_PLANS.md) explains what is enforced and what still needs judgment.
+
 ## Completing work
 
 Work completion now reviews remaining teammate tasks, wake-ups and saved checks. Wait for necessary results, dismiss obsolete work with a reason, or preserve optional later work as a linked follow-up. Waiting releases the current response and resumes one review when results arrive or the review deadline is due. Completion-related stops identify their actual cause instead of reporting a user stop. See [work completion and recovery](docs/WORK_COMPLETION.md).

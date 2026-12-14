@@ -10,6 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import { proposalView, targetTasksSchema } from './work-decisions.js';
 import { Store, id, now } from './store.js';
 import { Controller, ACTIVE, problem, required } from './controller.js';
 import { registerIntegrationRoutes } from './integrations.js';
@@ -272,7 +273,8 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
         .list<Wakeup>('wakeups')
         .filter(
           (wake) =>
-            wake.status === 'scheduled' && (wake.botId === botId || wake.createdByBotId === botId),
+            ['scheduled', 'held'].includes(wake.status) &&
+            (wake.botId === botId || wake.createdByBotId === botId),
         )
         .map((wake) => wake.workId),
     );
@@ -566,6 +568,36 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
     await Promise.all(activeTasks().map((t) => controller.stop(t.id)));
     return { ok: true };
   });
+  app.get<{ Params: { id: string } }>('/api/work-items/:id/plan', async (req) => {
+    const { page } = z
+      .strictObject({ page: z.coerce.number().int().nonnegative().optional() })
+      .parse(req.query);
+    return controller.plans.read(req.params.id, page);
+  });
+  app.post<{ Params: { id: string } }>('/api/work-items/:id/plan', async (req) =>
+    controller.plans.edit(req.params.id, req.body),
+  );
+  app.get<{ Params: { id: string } }>('/api/work-proposals/:id', async (req) =>
+    proposalView(store, req.params.id),
+  );
+  app.post<{ Params: { id: string } }>('/api/work-proposals/:id', async (req) => {
+    const input = z
+      .strictObject({
+        answer: z.enum(['accept', 'decline']),
+        locale: z.enum(['en', 'ja']).optional(),
+        expectedTaskIds: targetTasksSchema.optional(),
+      })
+      .parse(req.body);
+    return controller.decisions.resolve(
+      req.params.id,
+      input.answer,
+      input.locale,
+      input.expectedTaskIds,
+    );
+  });
+  app.post<{ Params: { id: string } }>('/api/work-items/:id/decisions', async (req) =>
+    controller.decisions.apply(req.params.id, req.body),
+  );
   app.post<{ Params: { id: string } }>('/api/work-items/:id/stop', async (req) =>
     controller.work.changeStatus(req.params.id, 'cancelled'),
   );

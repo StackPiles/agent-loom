@@ -87,6 +87,8 @@ These limits apply to autonomous work, not the owner's ordinary automation rules
 
 ### Work, occurrences and checkpoints
 
+An ongoing request can begin with `start_work` and no reservation. A held reservation retains its identity, consumes capacity and has no due time. Release skips elapsed occurrences. Direct owner cancellation still affects just the reservation. Use [a standing decision](WORK_PLANS.md) to include work that has already entered the queue.
+
 A **work item** retains its name, purpose, creator, source task, room, pinned workspace and checkpoint. Its kind is either an assignment (`task`) or a standing responsibility (`standing`). The checkpoint records the current state, verified completed steps, next step, references, completion condition, pending checks and actions with uncertain outcomes. Finishing one bot turn does not automatically complete the work.
 
 **Pending checks** describe what to inspect later: service review after a confirmed submission, publication timing, service rules, missing user input or a teammate's work. They appear as ordinary progress and do not hold the next wake-up. **Attempted actions with unknown outcomes** describe already attempted external operations whose success or failure cannot be established, such as a submission with no reliable receipt. Those stop the whole work for owner review. A timer may trigger another check; it never proves a dependency finished or authorizes acting without required input.

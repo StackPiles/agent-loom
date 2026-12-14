@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { WorkProposal } from '../shared/work-plans.js';
 import { z } from 'zod';
 import type {
   Bot,
@@ -53,7 +54,11 @@ function required<T>(store: Store, kind: string, key: string): T {
   return store.get<T>(kind, key) ?? problem('Not found', 404);
 }
 
-export function saveNotification(store: Store, input: NotificationInput): Notification {
+export function saveNotification(
+  store: Store,
+  input: NotificationInput,
+  workProposalId?: string,
+): Notification {
   if (input.roomId) required<Room>(store, 'rooms', input.roomId);
   if (input.taskId) required<Task>(store, 'tasks', input.taskId);
   const { senderBotId, ...fields } = input;
@@ -85,6 +90,7 @@ export function saveNotification(store: Store, input: NotificationInput): Notifi
     .find(
       (notification) =>
         notification.title === input.title &&
+        notification.workProposalId === workProposalId &&
         notification.body === input.body &&
         notification.roomId === input.roomId &&
         notification.taskId === input.taskId &&
@@ -97,6 +103,7 @@ export function saveNotification(store: Store, input: NotificationInput): Notifi
   if (recent) return recent;
   return store.put<Notification>('notifications', {
     ...fields,
+    ...(workProposalId ? { workProposalId, workProposalStatus: 'pending' as const } : {}),
     sender,
     id: id('notice'),
     read: false,
@@ -264,6 +271,31 @@ function prepareReply(
       'Enable image input for an image-capable conversation model in Settings before attaching images.',
     );
   controller.validateTarget(source.room.id, source.bot.id);
+  let quoted = (
+    source.message?.targetUser === true ? source.message.body : notification.body
+  ).trim();
+  if (notification.workProposalId) {
+    const proposal = store.get<WorkProposal>('workProposals', notification.workProposalId);
+    if (
+      !proposal ||
+      proposal.roomId !== source.room.id ||
+      proposal.botId !== source.bot.id ||
+      proposal.notificationId !== notification.id ||
+      proposal.taskId !== notification.taskId
+    )
+      problem('The original work proposal is unavailable.', 409);
+    // Carry the actual proposal into the existing quoted, untrusted context, even
+    // after its original task has ended. Discussion is never an acceptance.
+    const { workId, id, status, change, impact } = proposal;
+    const { targets, ...details } = change;
+    quoted = JSON.stringify({
+      workId,
+      proposalId: id,
+      status,
+      change: { ...details, targets: targets.slice(0, 12), targetCount: targets.length },
+      impact,
+    });
+  }
   const context: NotificationReplyContext = {
     notificationId,
     roomId: source.room.id,
@@ -271,9 +303,7 @@ function prepareReply(
     senderName: source.sender.name,
     senderHandle: source.sender.handle,
     title: notification.title.trim().slice(0, 160),
-    body: (source.message?.targetUser === true ? source.message.body : notification.body)
-      .trim()
-      .slice(0, NOTIFICATION_REPLY_SOURCE_LIMIT),
+    body: quoted.slice(0, NOTIFICATION_REPLY_SOURCE_LIMIT),
     createdAt: notification.createdAt,
     ...(notification.messageId ? { messageId: notification.messageId } : {}),
     ...(notification.taskId ? { taskId: notification.taskId } : {}),

@@ -974,3 +974,128 @@ test('partial compaction preserves the accepted order of all pending owner corre
   third.complete();
   await f.done(task);
 });
+
+/** Dispatch through the real scheduler, Pi, tool journal and loopback provider. */
+async function bookedRun(t: TestContext, ask: boolean) {
+  const f = await fixture(t);
+  f.store.patch<Room>('rooms', f.room.id, {
+    autonomousWakeups: {
+      mode: 'room',
+      minIntervalMinutes: 1,
+      maxPendingWakeups: 10,
+      maxRunsPerHour: 10,
+    },
+  });
+  if (ask) {
+    const settings = f.store.settings();
+    f.store.put('settings', {
+      ...settings,
+      id: 'main',
+      permissions: { ...settings.permissions, fileWrite: 'ask' },
+    });
+  }
+  const source = f.start('SCENARIO_RESERVATION_SOURCE');
+  const first = await f.request(source);
+  const { work, wakeup } = f.controller.manageWakeup(source.id, {
+    operation: 'upsert',
+    name: 'Delivery',
+    purpose: 'Respect the current owner policy',
+    key: 'delivery',
+    reason: 'Due for review',
+    prompt: 'SCENARIO_RESERVATION_RUN',
+    schedule: {
+      type: 'once',
+      timeZone: 'UTC',
+      dateTime: new Date(Date.now() + 600000).toISOString().slice(0, 16),
+      missedRunPolicy: 'run_once',
+    },
+    checkpoint: {
+      summary: 'Draft ready',
+      nextStep: 'Check pending operation',
+      completed: 'Prepared',
+      references: [],
+      doneWhen: 'Verified',
+      uncertainActions: [],
+    },
+  });
+  first.complete();
+  await f.done(source);
+  f.store.patch('wakeups', wakeup.id, { nextRunAt: new Date(Date.now() - 1000).toISOString() });
+  f.controller.work.tick();
+  const dispatched = f.store.get<import('../src/shared/work.js').Wakeup>('wakeups', wakeup.id)!;
+  const task = f.store.get<Task>('tasks', dispatched.lastTaskId!)!;
+  const request = (n = 1) => f.request({ ...task, prompt: 'SCENARIO_RESERVATION_RUN' }, n);
+  const change = (action: 'hold' | 'replace') =>
+    f.controller.decisions.apply(work.id, {
+      requestId: randomUUID(),
+      expectedTaskIds: [task.id],
+      change: {
+        action,
+        baseVersion: 0,
+        targets: [{ id: wakeup.id, revision: dispatched.revision }],
+        reason: 'Owner changed direction',
+        ...(action === 'replace' ? { instruction: 'Use the corrected local draft instead.' } : {}),
+      },
+    });
+  return { f, task, work, change, request };
+}
+
+test('a policy replacement after approval fences the old call and requires fresh approval for the new draft', async (t) => {
+  const { f, task, change, request } = await bookedRun(t, true);
+  const original = f.controller.requestApproval.bind(f.controller);
+  let released = false;
+  let proceed!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    proceed = resolve;
+  });
+  t.mock.method(f.controller, 'requestApproval', async (...args: Parameters<typeof original>) => {
+    const approved = await original(...args);
+    released = true;
+    await gate;
+    return approved;
+  });
+  const pending = () =>
+    f.store.list<Approval>('approvals').find((a) => a.taskId === task.id && a.status === 'pending');
+  (await request()).tools([{ name: 'write_file', args: { path: 'revoked.txt', content: 'old' } }]);
+  await until(() => !!pending(), 'original approval');
+  f.controller.decideApproval(pending()!.id, true);
+  await until(() => released, 'approved action held before dispatch');
+  const receipt = change('replace');
+  proceed();
+  const second = await request(2);
+  assert.deepEqual(receipt.revisedTaskIds, [task.id]);
+  assert.match(JSON.stringify(second.messages), /corrected local draft/);
+  assert.equal(f.operations(task).length, 0);
+  await assert.rejects(readFile(join(task.workspacePath!, 'revoked.txt')), { code: 'ENOENT' });
+  second.tools([{ name: 'write_file', args: { path: 'revised.txt', content: 'new' } }]);
+  await until(() => !!pending(), 'fresh approval for revised draft');
+  f.controller.decideApproval(pending()!.id, true);
+  (await request(3)).complete();
+  await f.done(task);
+  assert.equal(await readFile(join(task.workspacePath!, 'revised.txt'), 'utf8'), 'new');
+});
+
+test('holding a dispatched reservation waits for started I/O and prevents remaining tools and replay', async (t) => {
+  const { f, task, work, change, request } = await bookedRun(t, false);
+  (await request()).tools([
+    { name: 'run_command', args: { command: f.heldCommand('once') } },
+    { name: 'write_file', args: { path: 'after-hold.txt', content: 'stale' } },
+  ]);
+  await until(() => f.toolRequests.length === 1, 'issued loopback action');
+  const receipt = change('hold');
+  assert.deepEqual(receipt.inFlightTaskIds, [task.id]);
+  assert.equal(f.toolRequests[0].ended, false);
+  f.toolRequests[0].complete();
+  await until(() => f.task(task).status === 'stopped', 'stopped after actual receipt');
+  assert.equal(f.operations(task).find((op) => op.toolName === 'run_command')?.status, 'completed');
+  assert.equal(f.task(task).stopContext?.reason, 'work_superseded');
+  assert.equal(
+    f.store.get<import('../src/shared/work.js').WorkItem>('workItems', work.id)?.status,
+    'active',
+  );
+  await assert.rejects(readFile(join(task.workspacePath!, 'after-hold.txt')), { code: 'ENOENT' });
+  await f.restart();
+  f.controller.work.tick();
+  assert.throws(() => f.controller.resume(task.id), /superseded|dismissed/);
+  assert.equal(f.toolRequests.length, 1);
+});

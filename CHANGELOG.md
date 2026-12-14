@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.0 — 2026-12-14
+
+- Review the impact of a standing decision on specific reservations, task branches and future work in the same group. Hold, release, skip once or replace instructions. Superseded approvals no longer permit old operations. Started operations keep their receipts.
+- Track a long-term request without a calendar entry. Link related work to a shared objective and record forecasts, evidence, corrections and optional one-time checks. Essential outcomes stay in completion review.
+- Carry evaluated methods and their limits into the next task. Discuss proposals in the Inbox, decline them or adopt the reviewed version without granting tool permissions. See the [work plan guide](docs/WORK_PLANS.md).
+
 ## 0.24.5 — 2026-12-14
 
 - Keep the open Inbox reply, including pending image attachments and retry information, when visiting another view in the same tab. Return to the draft when reopening Inbox. Sending successfully or cancelling clears it. Reloading the page or signing out ends the draft session.

@@ -219,7 +219,8 @@ function imageDependencies(store: Store, images: readonly GeneratedImage[]): Ref
       (value.workId && openWork.has(value.workId)) ||
       ['bots', 'skills', 'memories', 'mailDrafts'].includes(row.kind) ||
       (row.kind === 'automations' && value.enabled !== false) ||
-      (row.kind === 'wakeups' && ['scheduled', 'dispatched'].includes(value.status ?? '')) ||
+      (row.kind === 'wakeups' &&
+        ['scheduled', 'held', 'dispatched'].includes(value.status ?? '')) ||
       (['avatarGenerations', 'imageTests'].includes(row.kind) &&
         ['queued', 'generating', 'running'].includes(value.status ?? ''))
     ) {

@@ -87,9 +87,14 @@ function taskRetentionBlock(store: Store, task: Task): TaskStorageBlock | undefi
         !Array.isArray(work.checkpoint?.uncertainActions) || work.checkpoint.uncertainActions.length ||
         (work.checkpoint.pendingChecks?.length ?? 0) ||
         (work.completionReview && work.completionReview.status !== 'resolved')) return 'work';
-    if (store.db.prepare(
-      "SELECT 1 FROM objects WHERE (kind='wakeups' AND json_extract(data,'$.workId')=? AND json_extract(data,'$.status')='scheduled') OR (kind='workItems' AND json_extract(data,'$.deferredFromWorkId')=? AND json_extract(data,'$.status') NOT IN ('completed','cancelled')) LIMIT 1",
-    ).get(row.id, row.id)) return 'work';
+    if (
+      store.db
+        .prepare(
+          "SELECT 1 FROM objects WHERE (kind='wakeups' AND json_extract(data,'$.workId')=? AND json_extract(data,'$.status') IN ('scheduled','held')) OR (kind='workItems' AND json_extract(data,'$.deferredFromWorkId')=? AND json_extract(data,'$.status') NOT IN ('completed','cancelled')) LIMIT 1",
+        )
+        .get(row.id, row.id)
+    )
+      return 'work';
     verified.add(row.id);
   }
   // A work item may refer to a task before its workId was written.

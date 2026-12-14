@@ -856,6 +856,7 @@ for (const [restart, workBound] of [
       await f.done(first);
       (await f.request(following.prompt)).complete();
       await f.done(following);
+      assert.equal(f.requests.length, 4, 'Binding and unbinding work adds no summary call');
       assertWorkPreserved();
     },
   );

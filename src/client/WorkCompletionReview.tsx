@@ -135,7 +135,11 @@ export function WorkCompletionReview({
                     ? t('ボットへの依頼', 'Teammate task')
                     : item.kind === 'wakeup'
                       ? t('起床予約', 'Scheduled wake-up')
-                      : t('確認事項', 'Pending check')}
+                      : item.kind === 'trial'
+                        ? item.required
+                          ? t('必須の成果・観測待ち', 'Required outcome pending')
+                          : t('試行の結果待ち', 'Trial pending')
+                        : t('確認事項', 'Pending check')}
                   {bot ? ` · @${bot.handle}` : ''}
                 </p>
                 <Field label={t(`作業 ${index + 1} の扱い`, `Decision for item ${index + 1}`)}>
@@ -154,12 +158,16 @@ export function WorkCompletionReview({
                     <option value="wait">
                       {t('必要な結果を待つ', 'Wait for the required result')}
                     </option>
-                    <option value="dismiss">
-                      {t('不要になったため取りやめる', 'Dismiss as no longer needed')}
-                    </option>
-                    <option value="defer">
-                      {t('後続の仕事に引き継ぐ', 'Save as follow-up work')}
-                    </option>
+                    {!item.required && (
+                      <option value="dismiss">
+                        {t('不要になったため取りやめる', 'Dismiss as no longer needed')}
+                      </option>
+                    )}
+                    {!item.required && (
+                      <option value="defer">
+                        {t('後続の仕事に引き継ぐ', 'Save as follow-up work')}
+                      </option>
+                    )}
                   </select>
                 </Field>
                 <Field label={t(`作業 ${index + 1} の理由`, `Reason for item ${index + 1}`)}>

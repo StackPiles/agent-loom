@@ -73,8 +73,14 @@ const WORK_PROJECTION = `json_object(
   'status', json_extract(o.data, '$.status'),
   'createdByBotId', json_extract(o.data, '$.createdByBotId'),
   'revision', json_extract(o.data, '$.revision'),
+  'decisionVersion', coalesce(json_extract(o.data, '$.decisionVersion'), 0),
+  'objectiveWorkId', json_extract(o.data, '$.objectiveWorkId'),
+  'trialCount', coalesce(json_extract(o.data, '$.trialCount'), 0),
+  'pendingTrialCount', coalesce(json_extract(o.data, '$.pendingTrialCount'), 0),
   'summaryExcerpt', substr(coalesce(json_extract(o.data, '$.checkpoint.summary'), ''), 1, 240),
-  'nextStepExcerpt', substr(coalesce(json_extract(o.data, '$.checkpoint.nextStep'), ''), 1, 240),
+  'nextStepExcerpt', substr(coalesce(json_extract(o.data, '$.approach.nextStep'),
+    CASE WHEN coalesce(json_extract(o.data,'$.decisionVersion'),0)=coalesce(json_extract(o.data,'$.checkpointPolicyVersion'),0)
+      THEN json_extract(o.data, '$.checkpoint.nextStep') END, ''), 1, 240),
   'pendingCheckCount', coalesce(json_array_length(o.data, '$.checkpoint.pendingChecks'), 0),
   'uncertainActionCount', coalesce(json_array_length(o.data, '$.checkpoint.uncertainActions'), 0),
   'completionReviewStatus', json_extract(o.data, '$.completionReview.status'),
@@ -88,10 +94,14 @@ const WAKEUP_PROJECTION = `json_object(
   'botId', json_extract(o.data, '$.botId'),
   'createdByBotId', json_extract(o.data, '$.createdByBotId'),
   'key', json_extract(o.data, '$.key'),
+  'group', coalesce(json_extract(o.data, '$.group'), json_extract(o.data, '$.key')),
+  'decision', json_extract(o.data, '$.decision'),
+  'hold', json_extract(o.data, '$.hold'),
+  'observationTrialId', json_extract(o.data, '$.observationTrialId'),
   'status', json_extract(o.data, '$.status'),
   'revision', json_extract(o.data, '$.revision'),
   'reasonExcerpt', substr(coalesce(json_extract(o.data, '$.reason'), ''), 1, 240),
-  'promptExcerpt', substr(coalesce(json_extract(o.data, '$.prompt'), ''), 1, 240),
+  'promptExcerpt', CASE WHEN json_extract(o.data,'$.status')='held' THEN '' ELSE substr(coalesce(json_extract(o.data, '$.prompt'), ''), 1, 240) END,
   'schedule', json_extract(o.data, '$.schedule'),
   'nextRunAt', json_extract(o.data, '$.nextRunAt'),
   'lastTaskId', json_extract(o.data, '$.lastTaskId'),
@@ -119,7 +129,7 @@ export function summarizeWakeups(
     const done = isWork ? cursor.workDone : cursor.wakeupDone;
     const active = isWork
       ? "json_extract(o.data, '$.status') NOT IN ('completed', 'cancelled')"
-      : "json_extract(o.data, '$.status') = 'scheduled'";
+      : "json_extract(o.data, '$.status') IN ('scheduled','held')";
     const room = `o.kind = '${kind}' AND json_extract(o.data, '$.roomId') = ?${
       isWork
         ? ''
