@@ -807,11 +807,10 @@ export default function App() {
                 <AutomationsPage />
               ) : view === 'learning' ? (
                 <LearningPage />
-              ) : view === 'inbox' ? (
-                <InboxPage />
-              ) : (
+              ) : view === 'settings' ? (
                 <SettingsPage />
-              )}
+              ) : null}
+              <InboxPage />
             </main>
           </div>
           {newRoom && <RoomDialog onClose={() => setNewRoom(false)} />}

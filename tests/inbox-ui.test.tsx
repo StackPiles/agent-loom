@@ -1078,6 +1078,46 @@ test('chat preserves a collapsed notification quote and rerenders changed reply 
   );
 });
 
+test('opening the original room and returning to Inbox keeps the reply and its pending image', async () => {
+  const data = fixture();
+  data.settings.model.imageInput = true;
+  data.notifications.push(notice({ id: 'other' }));
+  await mount(data);
+  await act(async () => root!.unmount());
+  localStorage.clear();
+  localStorage.setItem('loom.locale', 'en');
+  localStorage.setItem('loom.chatFocus', 'false');
+  root = createRoot(document.getElementById('root')!);
+  await act(async () => root!.render(<App />));
+  const inbox = () => document.querySelector<HTMLButtonElement>('.main-nav [title="Inbox"]')!;
+  await click(inbox());
+  await click(replyButton());
+  await input('確認してから\n返信します。');
+  const readers = controlReaders();
+  await chooseImages([imageFile('draft.png')]);
+  await click(button('Open conversation', card()));
+  assert.ok(document.querySelector('main.view-chat'));
+  assert.ok(form().closest('[hidden]'));
+  assert.equal(document.querySelector('[data-notification-id="other"]'), null);
+  assert.equal(replies().length, 0);
+  assert.equal(readers[0].aborted, false);
+  await act(async () => readers[0].complete());
+  await click(inbox());
+  assert.equal(form().closest('[hidden]'), null);
+  assert.equal(textarea().value, '確認してから\n返信します。');
+  assert.equal(form().querySelector('img')?.alt, 'draft.png');
+  assert.equal(replyButton('other').disabled, true);
+  await submit();
+  assert.equal(replies().length, 1);
+  assert.equal(replies()[0].body.images[0].data, png);
+  await click(button('Open conversation', card()));
+  await click(inbox());
+  assert.equal(card().querySelector('form'), null);
+  await click(replyButton());
+  assert.equal(textarea().value, '');
+  assert.equal(form().querySelector('img'), null);
+});
+
 test('desktop notifications identify the sender and open the inbox for direct reply', async (t) => {
   await mount(fixture());
   await act(async () => root!.unmount());

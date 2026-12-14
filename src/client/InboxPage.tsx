@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUpRight,
   Bell,
@@ -116,7 +116,7 @@ function NotificationCard({
   onReplyClose: (id: string) => void;
   onSendingChange: (sending: boolean) => void;
 }) {
-  const { data, t, locale, connected, mutate, navigate, refresh, toast } = useApp();
+  const { data, t, locale, view, connected, mutate, navigate, refresh, toast } = useApp();
   const source = resolveNotification(item, data);
   const sender = notificationSenderDetails(source, locale);
   const [open, setOpen] = useState(false);
@@ -165,6 +165,7 @@ function NotificationCard({
         )
       : unavailableReason(source.replyBlocked, locale);
   const canSubmit =
+    view === 'inbox' &&
     present &&
     !changed &&
     source.canReply &&
@@ -637,20 +638,32 @@ function NotificationCard({
 }
 
 export function InboxPage() {
-  const { data, t, connected, mutate } = useApp();
+  const { data, t, view, connected, mutate } = useApp();
+  const visible = view === 'inbox';
+  const page = useRef<HTMLDivElement>(null);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [openReplies, setOpenReplies] = useState<Map<string, Notification>>(() => new Map());
   const [replySending, setReplySending] = useState(false);
+  useLayoutEffect(() => {
+    if (visible)
+      page.current
+        ?.querySelector('[data-notification-reply-form]')
+        ?.scrollIntoView?.({ block: 'nearest' });
+  }, [visible]);
+
+  // Keep only the open card mounted across navigation. Its draft, file readers
+  // and retry ID stay together until send, cancellation or sign-out.
+  if (!visible && !openReplies.size) return null;
   const unread = data.notifications.filter((item) => !item.read).length;
   const currentIds = new Set(data.notifications.map((item) => item.id));
   const notifications = [
     ...data.notifications,
     ...[...openReplies.values()].filter((item) => !currentIds.has(item.id)),
   ]
-    .filter((item) => !unreadOnly || !item.read || openReplies.has(item.id))
+    .filter((item) => openReplies.has(item.id) || (visible && (!unreadOnly || !item.read)))
     .reverse();
   return (
-    <div className="page-scroll">
+    <div ref={page} className="page-scroll" hidden={!visible}>
       <div className="page-container inbox-container">
         <PageHeader
           title={t('お知らせ', 'Inbox')}
