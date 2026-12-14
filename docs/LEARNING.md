@@ -1,5 +1,7 @@
 # Memory and skill maintenance
 
+For results observed after a task ends, use [work trials](WORK_PLANS.md). A trial can pin the versions of skills read by its author. Evaluation records a method and its limits independently of the automatic memory and skill pass.
+
 Agent Loom keeps durable facts and preferences as memories, and reusable procedures as skills. Starting with v0.8.0, a bot can search and maintain its own records. Newly created bot skills become active automatically. The owner can inspect their evidence, fix their content, lock them, archive them, or restore an earlier revision in **Memory & skills**.
 
 ## What changes automatically

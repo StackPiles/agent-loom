@@ -4,6 +4,8 @@ Version **0.20.0** separates work completion from an individual bot finishing it
 
 ## Remaining work has an explicit disposition
 
+[Outcome review](WORK_PLANS.md) adds `trial:<id>` for pending forecasts and includes held reservations. An optional trial can wait, be dismissed with a reason or be deferred to follow-up work. A trial marked essential requires supporting evidence. The originating task can finish while the result is outstanding. A deadline does not satisfy the forecast.
+
 When remaining items exist, the first completion request keeps the work active and returns a completion review. The creator bot, or the owner in the work card, accounts for each item:
 
 | Choice  | Behavior                                                                                                                                             |
