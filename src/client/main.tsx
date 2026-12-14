@@ -17,6 +17,7 @@ import './mail-settings.css';
 import './accounts.css';
 import './automation-schedule.css';
 import './autonomous-work.css';
+import './work-plan.css';
 import './learning.css';
 import './inbox.css';
 import './task-scheduling.css';

@@ -704,3 +704,60 @@ test('work card identifies a held reservation and lets the owner change its exec
     body: { executionMode: 'independent', baseRevision: wake.revision },
   });
 });
+
+test('owner impact preview is scoped and applies only the reviewed reservation and task versions', async () => {
+  const { WorkDecisionForm } = await import('../src/client/WorkDecisionForm');
+  const data = activeFixture();
+  const selected = data.wakeups![0];
+  selected.group = 'verify';
+  data.wakeups!.push({ ...wakeup('second'), key: 'draft', group: 'compile' });
+  data.tasks = [{ ...task(), wakeupId: selected.id }];
+  await mount((d) => <WorkDecisionForm work={d.workItems![0]} onSaved={() => {}} />, data, 'ja');
+  assert.equal(button('影響を確認').disabled, true);
+  await click(document.querySelector<HTMLInputElement>('.plan-pick input')!);
+  await input(field<HTMLTextAreaElement>('変更の理由'), '依頼主の確認を待つ');
+  await click(button('影響を確認'));
+  assert.match(document.body.textContent!, /対象 1 件 · 変更しない予約 1 件/);
+  assert.match(document.body.textContent!, /対象タスクは 1 件/);
+  assert.equal(mutations.length, 0);
+  await click(button('編集に戻る'));
+  assert.equal(mutations.length, 0);
+  await click(button('影響を確認'));
+  await click(button('この内容で反映'));
+  assert.equal(mutations.length, 1);
+  const request = mutations[0];
+  assert.equal(request.path, '/work-items/work_research/decisions');
+  assert.equal(request.method, 'POST');
+  assert.deepEqual(request.body.expectedTaskIds, ['task_active']);
+  assert.deepEqual(request.body.change, {
+    baseVersion: 0,
+    action: 'hold',
+    reason: '依頼主の確認を待つ',
+    targets: [{ id: selected.id, revision: 1 }],
+  });
+});
+
+test('live revisions cannot silently retarget an open policy draft', async () => {
+  const { WorkDecisionForm } = await import('../src/client/WorkDecisionForm');
+  const data = activeFixture();
+  function Live() {
+    const [item, setItem] = React.useState(data.workItems![0]);
+    return (
+      <>
+        <button onClick={() => setItem({ ...item, decisionVersion: 1 })}>Remote edit</button>
+        <WorkDecisionForm work={item} onSaved={() => {}} />
+      </>
+    );
+  }
+  await mount(() => <Live />, data);
+  await click(document.querySelector<HTMLInputElement>('.plan-pick input')!);
+  await input(field<HTMLTextAreaElement>('Reason for the change'), 'Awaiting confirmation');
+  await click(button('Review impact'));
+  await click(button('Remote edit'));
+  assert.equal(button('Apply change').disabled, true);
+  assert.match(document.querySelector('[role="alert"]')!.textContent!, /changed/);
+  await click(button('Refresh'));
+  assert.equal(button('Review impact').disabled, true);
+  assert.equal(document.querySelector<HTMLInputElement>('.plan-pick input')!.checked, false);
+  assert.deepEqual(mutations, []);
+});

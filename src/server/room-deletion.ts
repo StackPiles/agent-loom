@@ -59,7 +59,7 @@ function beginDeletion(store: Store, roomId: string): RoomDeletionJob {
             updatedAt: now(),
           });
       for (const wake of store.list<Wakeup>('wakeups'))
-        if (wake.roomId === roomId && wake.status === 'scheduled')
+        if (wake.roomId === roomId && ['scheduled', 'held'].includes(wake.status))
           store.patch<Wakeup>('wakeups', wake.id, {
             status: 'cancelled',
             cancelledBy: 'owner',

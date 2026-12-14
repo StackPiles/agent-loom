@@ -32,7 +32,13 @@ import type {
 } from '../../shared/learning.js';
 import type { RuntimeShutdownReason, TaskStopContext } from '../../shared/task-interruption.js';
 import type { WakeupListing, WakeupListOptions, WorkItem, Wakeup } from '../../shared/work.js';
-import type { WakeupInput, WorkInput } from '../work.js';
+import type { WakeupInput, WorkInput, CreateWorkInput } from '../work.js';
+import type {
+  WorkPlanDetail,
+  WorkPlanEdit,
+  WorkTrial,
+  WorkProposal,
+} from '../../shared/work-plans.js';
 import type { TaskSchedulingSnapshot } from '../../shared/scheduling.js';
 import type { InferencePurpose } from './scheduling.js';
 import type { ImageInputBudget } from './image-budget.js';
@@ -140,6 +146,20 @@ export interface RuntimeHost {
   ): { id: string; revision: number } | undefined;
   manageWakeup?(taskId: string, input: WakeupInput): { work: WorkItem; wakeup: Wakeup };
   manageWork?(taskId: string, input: WorkInput): Promise<WorkItem>;
+  createWork?(taskId: string, input: CreateWorkInput): WorkItem;
+  readWorkPlan?(taskId: string, workId: string, page?: number): WorkPlanDetail;
+  readWorkTrial?(
+    taskId: string,
+    workId: string,
+    trialId: string,
+    page?: number,
+  ): { trial: WorkTrial; entryCount: number; nextPage: number | null };
+  editWorkPlan?(
+    taskId: string,
+    workId: string,
+    input: WorkPlanEdit,
+  ): { work: WorkItem; trial?: WorkTrial; proposal?: WorkProposal; reviewScheduled?: boolean };
+  workPlanContext?(taskId: string): unknown;
   /** Report a saved unknown mail outcome; never accepts model-provided authority. */
   recordUncertainWorkMail?(taskId: string, operationKey: string, draftId: string): void;
   /** Only explicit owner-approved room automation mutations use this capability. */

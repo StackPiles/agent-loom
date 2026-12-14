@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { WorkProposalCard } from './WorkProposalCard';
 import {
   ArrowUpRight,
   Bell,
@@ -352,9 +353,13 @@ function NotificationCard({
           <time dateTime={item.createdAt}>{dateLabel(item.createdAt, locale, true)}</time>
         </header>
         <h2 id={`${fieldId}-title`}>{item.title}</h2>
-        <div className="notification-body">
-          <Markdown>{item.body}</Markdown>
-        </div>
+        {item.workProposalId ? (
+          <WorkProposalCard item={item} disabled={!present || sending || open} />
+        ) : (
+          <div className="notification-body">
+            <Markdown>{item.body}</Markdown>
+          </div>
+        )}
         {unavailable && <p className="notification-unavailable">{unavailable}</p>}
         <footer className="notification-actions">
           {source.sender.kind === 'bot' && (
@@ -379,7 +384,7 @@ function NotificationCard({
               onClick={openReply}
             >
               <Reply size={15} aria-hidden="true" />
-              {t('返信', 'Reply')}
+              {item.workProposalId ? t('議論する', 'Discuss') : t('返信', 'Reply')}
             </button>
           )}
           {source.room && !source.room.archived && present && (

@@ -95,9 +95,13 @@ export function WorkSummary({ work, children }: { work: WorkItem; children: Reac
           ? t('実行中', 'Running')
           : next
             ? t('起床待ち', 'Waiting for wake-up')
-            : work.deferredFromWorkId
-              ? t('後続の仕事・未着手', 'Saved follow-up')
-              : t('継続中', 'Ongoing'),
+            : work.pendingTrialCount
+              ? t('結果待ち', 'Awaiting evidence')
+              : (data.wakeups ?? []).some((w) => w.workId === work.id && w.status === 'held')
+                ? t('予約を保留中', 'Reservations on hold')
+                : work.deferredFromWorkId
+                  ? t('後続の仕事・未着手', 'Saved follow-up')
+                  : t('継続中', 'Ongoing'),
       paused: t('一時停止', 'Paused'),
       blocked: work.checkpoint.uncertainActions.length
         ? t('操作結果の確認待ち', 'Awaiting outcome review')
@@ -186,6 +190,14 @@ export function WorkSummary({ work, children }: { work: WorkItem; children: Reac
               }}
             >
               <span>#{room?.name || t('ルーム', 'Room')}</span>
+              {!!work.pendingTrialCount && (
+                <span>
+                  {t(
+                    `結果待ち ${work.pendingTrialCount}件`,
+                    `${work.pendingTrialCount} awaiting results`,
+                  )}
+                </span>
+              )}
               <span>
                 {active.length || (next && !settled)
                   ? t('担当：', 'Assigned: ')

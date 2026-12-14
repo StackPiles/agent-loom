@@ -1,4 +1,5 @@
 import type { AutomationSchedule } from './schedules.js';
+import type { DecisionRef, WorkObjective } from './work-plans.js';
 
 export const RETRY_DELAYS_MS = [60_000, 180_000] as const;
 
@@ -53,7 +54,9 @@ export interface WorkCompletionInput {
 
 export interface WorkCompletionItem {
   id: string;
-  kind: 'task' | 'wakeup' | 'check';
+  kind: 'task' | 'wakeup' | 'check' | 'trial';
+  trialId?: string;
+  required?: boolean;
   label: string;
   taskId?: string;
   wakeupId?: string;
@@ -84,6 +87,34 @@ export interface WorkCompletionReview {
 
 export interface WorkItem {
   id: string;
+  /** Absent on legacy work. Only explicit decisions advance this version. */
+  decisionVersion?: number;
+  /** Version under which a revised checkpoint step was written. */
+  checkpointPolicyVersion?: number;
+  guidance?: DecisionRef & { instruction: string };
+  guidanceVersion?: number;
+  groupRules?: Array<
+    DecisionRef & {
+      group: string;
+      action: 'hold' | 'replace';
+      instruction?: string;
+      resume?: DecisionRef;
+    }
+  >;
+  objective?: WorkObjective;
+  objectiveWorkId?: string;
+  objectiveByOwner?: boolean;
+  /** May be tracked even while autonomous scheduling is disabled. */
+  unscheduledOrigin?: boolean;
+  trialCount?: number;
+  pendingTrialCount?: number;
+  /** A team method has no authority to change a policy, a calendar or bot permissions. */
+  approach?: {
+    trialId: string;
+    trialRevision: number;
+    nextStep: string;
+    action: 'keep' | 'change' | 'observe' | 'wait' | 'stop';
+  };
   roomId: string;
   name: string;
   purpose: string;
@@ -126,6 +157,14 @@ export interface WakeupOccurrence {
 }
 
 export interface Wakeup {
+  decision?: DecisionRef;
+  hold?: DecisionRef;
+  policyVersion?: number;
+  /** The immutable work-local category, defaulting to the stable key. */
+  group?: string;
+  observationTrialId?: string;
+  /** Evidence arrived before this one-time calendar check. No action was dispatched. */
+  resolvedTrialRevision?: number;
   executionMode?: 'serial' | 'independent';
   id: string;
   workId: string;
@@ -138,7 +177,7 @@ export interface Wakeup {
   reason: string;
   prompt: string;
   schedule: AutomationSchedule;
-  status: 'scheduled' | 'dispatched' | 'missed' | 'cancelled';
+  status: 'scheduled' | 'held' | 'dispatched' | 'missed' | 'cancelled';
   nextRunAt?: string;
   lastRunAt?: string;
   lastTaskId?: string;
@@ -179,6 +218,10 @@ export interface WakeupReservationDetailListing extends WakeupListingContext {
 }
 
 export interface WorkItemSummary {
+  decisionVersion?: number;
+  objectiveWorkId?: string | null;
+  trialCount?: number;
+  pendingTrialCount?: number;
   id: string;
   name: string;
   kind: WorkItem['kind'];
@@ -196,6 +239,10 @@ export interface WorkItemSummary {
 }
 
 export interface WakeupSummary {
+  group?: string;
+  decision?: DecisionRef | null;
+  hold?: DecisionRef | null;
+  observationTrialId?: string | null;
   id: string;
   workId: string;
   botId: string;
