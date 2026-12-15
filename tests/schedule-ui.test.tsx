@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import type { AppContextValue } from '../src/client/context';
 import type { Automation, Snapshot } from '../src/shared/types';
+import type { WorkItem } from '../src/shared/work';
 import { defaultTimeZone, onceScheduleAt } from '../src/shared/schedules';
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
@@ -208,6 +209,32 @@ function scheduled(patch: Partial<Automation> = {}): Automation {
     ...patch,
   };
 }
+function work(patch: Partial<WorkItem> = {}): WorkItem {
+  return {
+    id: 'work_review',
+    roomId: 'room_one',
+    name: 'Release review',
+    purpose: 'Track releases',
+    kind: 'standing',
+    status: 'active',
+    createdByBotId: 'bot_aster',
+    sourceTaskId: 'task_review',
+    scope: 'Research',
+    workspacePath: 'C:\\Loom',
+    revision: 1,
+    createdAt: stamp,
+    updatedAt: stamp,
+    checkpoint: {
+      summary: '',
+      completed: '',
+      nextStep: '',
+      references: [],
+      doneWhen: '',
+      uncertainActions: [],
+    },
+    ...patch,
+  };
+}
 async function newWake(locale: 'ja' | 'en' = 'en') {
   await click(button(locale === 'ja' ? '自動化をつくる' : 'New automation'));
   await choose(field<HTMLSelectElement>(locale === 'ja' ? 'きっかけ' : 'Trigger'), 'schedule');
@@ -263,6 +290,114 @@ test('one-time wake-up starter uses the selected local date and explicit zone wi
   assert.equal(mutations[0].body.enabled, true);
   assert.equal(Object.hasOwn(mutations[0].body, 'scheduleStatus'), false);
   assert.equal(Object.hasOwn(mutations[0].body, 'imap'), false);
+  assert.equal(Object.hasOwn(mutations[0].body, 'contextWorkId'), false);
+});
+
+test('new automations can read active work in the destination room across trigger types', async () => {
+  const data = fixture();
+  data.workItems = [
+    work(),
+    work({ id: 'paused', status: 'paused' }),
+    work({ id: 'blocked', status: 'blocked' }),
+    work({ id: 'done', status: 'completed' }),
+    work({ id: 'elsewhere', roomId: 'room_two' }),
+    work({ id: 'old_workspace', workspacePath: 'C:\\Old' }),
+    work({ id: 'no_creator', createdByBotId: 'bot_missing' }),
+    work({ id: 'uncertain', checkpoint: { ...work().checkpoint, uncertainActions: ['Verify'] } }),
+  ];
+  await mount(data);
+  await newWake();
+  const picker = field<HTMLSelectElement>('Linked work (optional)');
+  assert.deepEqual(
+    [...picker.options].map((option) => option.value),
+    ['', 'work_review'],
+  );
+  assert.equal(picker.value, '');
+  const hint = document.getElementById(picker.getAttribute('aria-describedby')!)!;
+  assert.match(hint.textContent!, /shared objective, evaluations and lessons/);
+  assert.match(hint.textContent!, /Permissions and wake-up ownership stay the same/);
+  await choose(picker, 'work_review');
+  for (const kind of ['webhook', 'interval', 'imap', 'url_watch']) {
+    await choose(field<HTMLSelectElement>('Trigger'), kind);
+    assert.equal(field<HTMLSelectElement>('Linked work (optional)').value, 'work_review');
+  }
+  await input(field('Page URL'), 'https://example.org/news');
+  await click(button('Save automation'));
+  assert.equal(mutations[0].method, 'POST');
+  assert.equal(mutations[0].body.contextWorkId, 'work_review');
+  assert.equal(mutations[0].body.kind, 'url_watch');
+  assert.equal(Object.hasOwn(mutations[0].body, 'workId'), false);
+});
+
+test('a room change clears a saved work link and limits replacement choices to the new room', async () => {
+  const data = fixture();
+  data.rooms.push({ ...data.rooms[0], id: 'room_two', name: 'Design' });
+  data.workItems = [work(), work({ id: 'design', roomId: 'room_two', name: 'Design review' })];
+  data.automations = [scheduled({ contextWorkId: 'work_review' })];
+  await mount(data, 'ja');
+  assert.match(
+    document.querySelector('.automation-work-context')!.textContent!,
+    /参照する仕事 · Release review/,
+  );
+  await click(button('編集'));
+  const picker = field<HTMLSelectElement>('参照する仕事（任意）');
+  assert.equal(picker.value, 'work_review');
+  await choose(field<HTMLSelectElement>('結果を届けるルーム'), 'room_two');
+  assert.equal(picker.value, '');
+  assert.deepEqual(
+    [...picker.options].map((option) => option.value),
+    ['', 'design'],
+  );
+  await click(button('保存する'));
+  assert.equal(mutations[0].method, 'PATCH');
+  assert.equal(mutations[0].body.contextWorkId, null);
+  assert.equal(mutations[0].body.roomId, 'room_two');
+});
+
+test('an inactive link remains visible during unrelated edits and can be cleared explicitly', async () => {
+  const data = fixture();
+  data.workItems = [work({ status: 'paused' })];
+  data.automations = [scheduled({ contextWorkId: 'work_review' })];
+  await mount(data);
+  assert.match(
+    document.querySelector('.automation-work-context')!.textContent!,
+    /Release review · Paused · Runs on hold/,
+  );
+  assert.equal(button('Run now').disabled, true);
+  await click(button('Edit'));
+  const picker = field<HTMLSelectElement>('Linked work (optional)');
+  assert.equal(picker.value, 'work_review');
+  assert.equal(picker.selectedOptions[0].disabled, true);
+  assert.equal(picker.disabled, false);
+  await input(field('Name'), 'Release alerts');
+  await click(button('Save automation'));
+  assert.equal(mutations[0].body.name, 'Release alerts');
+  assert.equal(Object.hasOwn(mutations[0].body, 'contextWorkId'), false);
+  await click(button('Edit'));
+  await choose(field<HTMLSelectElement>('Linked work (optional)'), '');
+  await click(button('Save automation'));
+  assert.equal(mutations[1].body.contextWorkId, null);
+});
+
+test('an inaccessible link never shows another room’s work name and can be replaced', async () => {
+  const data = fixture();
+  data.workItems = [work(), work({ id: 'other', roomId: 'room_two', name: 'Private work' })];
+  data.automations = [scheduled({ contextWorkId: 'other', enabled: false })];
+  await mount(data, 'ja');
+  const summary = document.querySelector('.automation-work-context')!;
+  assert.match(summary.textContent!, /参照できない仕事 · 実行保留/);
+  assert.doesNotMatch(summary.textContent!, /Private work/);
+  await click(toggle('停止'));
+  assert.equal(mutations.length, 0);
+  const picker = field<HTMLSelectElement>('参照する仕事（任意）');
+  assert.doesNotMatch(picker.textContent!, /Private work/);
+  assert.equal(picker.selectedOptions[0].disabled, true);
+  await click(toggle('保存後、有効にする'));
+  assert.equal(button('保存する').disabled, true);
+  await choose(picker, 'work_review');
+  assert.equal(button('保存する').disabled, false);
+  await click(button('保存する'));
+  assert.equal(mutations[0].body.contextWorkId, 'work_review');
 });
 
 test('weekly wake-up validates weekday choices and retains its zone and policy through room changes', async () => {

@@ -14,6 +14,7 @@ import {
 } from '../shared/work-plans.js';
 import { id, now, type Store } from './store.js';
 import { assertRoomWritable } from './room-state.js';
+import { requireContextWork } from './automation-context.js';
 import {
   affectedTasks,
   changeTargets,
@@ -450,7 +451,11 @@ export class WorkPlans {
   /** Keep the current question and the evidence needed for the next choice ahead of general recency. */
   context(taskId: string) {
     const task = this.store.get<Task>('tasks', taskId);
-    const work = task?.workId ? this.store.get<WorkItem>('workItems', task.workId) : undefined;
+    const work = task?.contextWorkId
+      ? requireContextWork(this.store, task.roomId, task.contextWorkId, task)
+      : task?.workId
+        ? this.store.get<WorkItem>('workItems', task.workId)
+        : undefined;
     if (!task || !work || task.kind === 'learning' || task.roomId !== work.roomId) return;
     const root = rootOf(this.store, work);
     const wakeId = reservationOf(this.store, task);
@@ -484,8 +489,15 @@ export class WorkPlans {
       )
         connected.unshift(source);
     }
-    const choices = proposalsFor(this.store, work, 3);
-    if (!current.length && !connected.length && !root?.objective && !choices.length) return;
+    const choices = task.contextWorkId ? [] : proposalsFor(this.store, work, 3);
+    if (
+      !task.contextWorkId &&
+      !current.length &&
+      !connected.length &&
+      !root?.objective &&
+      !choices.length
+    )
+      return;
     const clip = (value?: string, size = 280) =>
       value && value.length > size ? value.slice(0, size) + '…' : value;
     const trials = Array.from(
@@ -495,8 +507,27 @@ export class WorkPlans {
           t,
         ]),
       ).values(),
+    ).filter(
+      (trial) =>
+        !task.contextWorkId ||
+        (latestObservation(trial) &&
+          latestChoice(trial) &&
+          latestChoice(trial)?.action !== 'consult'),
     );
     return {
+      ...(task.contextWorkId
+        ? {
+            contextWorkId: work.id,
+            name: work.name,
+            purpose: clip(work.purpose, 600),
+            guidanceVersion: work.guidanceVersion ?? 0,
+            currentOwnerGuidance: work.guidance,
+            evaluatedApproach: work.approach && {
+              action: work.approach.action,
+              nextStep: clip(work.approach.nextStep),
+            },
+          }
+        : {}),
       ...(root?.objective
         ? {
             objectiveWorkId: root.id,
@@ -512,7 +543,9 @@ export class WorkPlans {
       trials: trials.slice(0, 6).map((t) => {
         const choice = latestChoice(t),
           observation = latestObservation(t);
-        const own = (t.followUpWorkId ?? t.workId) === work.id;
+        // Linked automations receive the same limited results as related work,
+        // including for their source. Never forward raw evidence or proposals.
+        const own = !task.contextWorkId && (t.followUpWorkId ?? t.workId) === work.id;
         return {
           id: t.id,
           revision: t.revision,

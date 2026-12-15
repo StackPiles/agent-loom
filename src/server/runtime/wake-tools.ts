@@ -272,7 +272,7 @@ export function automationWakeupInput(
 /** Room-authorized calendar reservations; owner-managed automation edits stay reviewed. */
 export function addWakeTools(context: ToolContext, add: Register, helpers: Helpers): void {
   const { host, task } = context;
-  if (task.kind === 'learning') return;
+  if (task.kind === 'learning' || task.contextWorkId) return;
   // A compact listing is discovery only. Replacing a checkpoint requires a
   // complete record actually returned to this execution at that revision.
   const fullWorkRevisions = new Map<string, number>();

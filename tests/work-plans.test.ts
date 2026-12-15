@@ -269,6 +269,15 @@ test('B3/C2. Two independent cases share an objective and a bounded lesson, not 
   assert.throws(() => f.controller.readWorkTrial(b.id, follow.id, trial.id), /own trials/);
   assert.equal(context.trials[0].limits, choice.limitations);
   assert.doesNotMatch(JSON.stringify(context), /private-contact/);
+  for (const contextWorkId of [pilot.id, follow.id]) {
+    const reader = f.task({ kind: 'automation', contextWorkId });
+    const shared = f.controller.workPlanContext(reader.id)!;
+    assert.equal(shared.goal, objective.goal);
+    assert.equal(shared.trials[0].outcome, success.outcome);
+    assert.equal(shared.trials[0].limits, choice.limitations);
+    assert.doesNotMatch(JSON.stringify(shared), /private-contact|Reorder sample|15 point gain/);
+    assert.throws(() => f.controller.readWorkPlan(reader.id, contextWorkId), /read-only/);
+  }
   assert.throws(
     () =>
       f.controller.editWorkPlan(a.id, pilot.id, {

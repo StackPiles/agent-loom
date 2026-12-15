@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.26.0 — 2026-12-15
+
+- Link an owner-managed automation to active work in the same room and workspace. Each run and handoff receives the current owner guidance and a summary of the shared objective and reviewed results. Existing rules stay unlinked until you choose a work item.
+- Apply work-wide guidance changes to running tasks and hold new runs while the linked work is unavailable. The link is read-only. Tool permissions and reservation ownership stay the same. See [linking automations to work](docs/WORK_PLANS.md#link-an-automation-to-work).
+
 ## 0.25.0 — 2026-12-14
 
 - Review the impact of a standing decision on specific reservations, task branches and future work in the same group. Hold, release, skip once or replace instructions. Superseded approvals no longer permit old operations. Started operations keep their receipts.

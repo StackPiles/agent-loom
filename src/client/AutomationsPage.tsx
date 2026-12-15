@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   ArrowUpRight,
   CalendarClock,
@@ -14,12 +14,13 @@ import {
   Workflow,
 } from 'lucide-react';
 import type { Automation } from '../shared/types';
+import type { WorkItem } from '../shared/work';
 import type { MailAccount } from '../shared/mail-accounts';
 import { GMAIL_CONNECTION, normalizeMailPassword } from '../shared/mail-settings';
 import { formatScheduleInstant, onceScheduleAt, scheduleDescription } from '../shared/schedules';
 import { MailSettings, type MailFormValue } from './MailSettings';
 import { ScheduleFields, createScheduleDraft, previewSchedule } from './ScheduleFields';
-import { dateLabel, useApp } from './context';
+import { dateLabel, useApp, type AppContextValue } from './context';
 import { AutomationWorkspace } from './AutomationWorkspace';
 import {
   Button,
@@ -69,6 +70,29 @@ function mailReady(rule: Automation, accounts: MailAccount[] = []): boolean {
   if (!rule.mailAccountId) return Boolean(rule.imap?.passwordConfigured);
   const account = accounts.find((item) => item.id === rule.mailAccountId);
   return Boolean(account?.enabled && account.botIds.includes(rule.botId));
+}
+function contextWorkAvailable(work: WorkItem | undefined, data: AppContextValue['data']) {
+  if (!work || work.status !== 'active' || work.checkpoint.uncertainActions.length) return false;
+  const room = data.rooms.find((item) => item.id === work.roomId);
+  return Boolean(
+    room &&
+    !room.archived &&
+    !room.deletion &&
+    work.workspacePath === (room.workspacePath || data.settings.workspacePath) &&
+    room.botIds.includes(work.createdByBotId) &&
+    data.bots.some((bot) => bot.id === work.createdByBotId && bot.enabled),
+  );
+}
+function contextWorkLabel(work: WorkItem | undefined, t: AppContextValue['t']) {
+  if (!work) return t('参照できない仕事', 'Unavailable work');
+  if (work.status === 'active') return work.name;
+  const status = {
+    paused: t('一時停止', 'Paused'),
+    blocked: t('再開待ち', 'Blocked'),
+    completed: t('完了', 'Completed'),
+    cancelled: t('中止', 'Cancelled'),
+  }[work.status];
+  return `${work.name} · ${status}`;
 }
 export function AutomationsPage() {
   const { data, t, locale, mutate, navigate } = useApp();
@@ -175,6 +199,14 @@ export function AutomationsPage() {
               {data.automations.map((item) => {
                 const Icon = kindIcons[item.kind];
                 const account = data.mailAccounts?.find((entry) => entry.id === item.mailAccountId);
+                const contextWork = item.contextWorkId
+                  ? data.workItems?.find(
+                      (work) => work.roomId === item.roomId && work.id === item.contextWorkId,
+                    )
+                  : undefined;
+                const held = Boolean(
+                  item.contextWorkId && !contextWorkAvailable(contextWork, data),
+                );
                 const consumed =
                   item.kind === 'schedule' &&
                   item.schedule?.type === 'once' &&
@@ -197,6 +229,12 @@ export function AutomationsPage() {
                             t('ルーム', 'Room')}
                         </button>
                         <span>@{data.bots.find((bot) => bot.id === item.botId)?.handle}</span>
+                        {item.contextWorkId && (
+                          <span className="automation-work-context">
+                            {t('参照する仕事', 'Linked work')} · {contextWorkLabel(contextWork, t)}
+                            {held && t(' · 実行保留', ' · Runs on hold')}
+                          </span>
+                        )}
                         {account && (
                           <span style={{ minWidth: 0, maxWidth: '100%' }} title={account.address}>
                             <Mail size={12} style={{ flexShrink: 0 }} />
@@ -272,7 +310,7 @@ export function AutomationsPage() {
                         <Toggle
                           checked={item.enabled}
                           onChange={(value) => {
-                            if (value && !mailReady(item, data.mailAccounts)) {
+                            if (value && (held || !mailReady(item, data.mailAccounts))) {
                               setEditor(item);
                               return;
                             }
@@ -292,7 +330,9 @@ export function AutomationsPage() {
                           <IconButton
                             icon={Play}
                             label={t('今すぐ実行', 'Run now')}
-                            disabled={running === item.id || !mailReady(item, data.mailAccounts)}
+                            disabled={
+                              held || running === item.id || !mailReady(item, data.mailAccounts)
+                            }
                             onClick={async () => {
                               setRunning(item.id);
                               try {
@@ -377,6 +417,14 @@ function AutomationEditor({
     automation?.roomId || data.rooms.find((room) => !room.archived && !room.deletion)?.id || '',
   );
   const room = data.rooms.find((item) => item.id === roomId);
+  const [contextWorkId, setContextWorkId] = useState(automation?.contextWorkId ?? '');
+  const contextHintId = useId();
+  const contextLabel = t('参照する仕事（任意）', 'Linked work (optional)');
+  const roomWork = (data.workItems ?? []).filter((work) => work.roomId === roomId);
+  const activeWork = roomWork.filter((work) => contextWorkAvailable(work, data));
+  const contextWork = roomWork.find((work) => work.id === contextWorkId);
+  const unavailableWork = Boolean(contextWorkId) && !contextWorkAvailable(contextWork, data);
+  const changedWork = contextWorkId !== (automation?.contextWorkId ?? '');
   const unavailableRoom =
     !room ||
     Boolean(room.deletion) ||
@@ -407,6 +455,9 @@ function AutomationEditor({
   const [minutes, setMinutes] = useState(automation?.intervalMinutes || 60);
   const [url, setUrl] = useState(automation?.sourceUrl || '');
   const [enabled, setEnabled] = useState(automation?.enabled ?? true);
+  const invalidWork =
+    unavailableWork &&
+    (changedWork || botId !== automation?.botId || (enabled && !automation?.enabled));
   const [schedule, setSchedule] = useState(() => createScheduleDraft(automation?.schedule));
   const [scheduleNow, setScheduleNow] = useState(Date.now);
   useEffect(() => {
@@ -443,7 +494,7 @@ function AutomationEditor({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (unavailableRoom || busy) return;
+          if (unavailableRoom || invalidWork || busy) return;
           const submittedSchedule =
             kind === 'schedule'
               ? previewSchedule(schedule, enabled, automation, Date.now(), locale)
@@ -461,6 +512,7 @@ function AutomationEditor({
                 name: name.trim(),
                 kind,
                 roomId,
+                ...(changedWork ? { contextWorkId: contextWorkId || null } : {}),
                 botId,
                 prompt: prompt.trim(),
                 intervalMinutes: minutes,
@@ -575,6 +627,7 @@ function AutomationEditor({
               value={roomId}
               onChange={(e) => {
                 setRoomId(e.target.value);
+                setContextWorkId('');
                 chooseBot(
                   data.bots.find(
                     (bot) =>
@@ -610,6 +663,53 @@ function AutomationEditor({
             </select>
           </Field>
         </div>
+        <Field label={contextLabel}>
+          <select
+            aria-label={contextLabel}
+            aria-describedby={contextHintId}
+            aria-invalid={invalidWork || undefined}
+            disabled={!activeWork.length && !contextWorkId}
+            value={contextWorkId}
+            onChange={(event) => setContextWorkId(event.target.value)}
+          >
+            <option value="">{t('参照しない', 'None')}</option>
+            {unavailableWork && (
+              <option value={contextWorkId} disabled>
+                {contextWorkLabel(contextWork, t)}
+              </option>
+            )}
+            {activeWork.map((work) => (
+              <option key={work.id} value={work.id}>
+                {work.name}
+              </option>
+            ))}
+          </select>
+          <span
+            id={contextHintId}
+            className={invalidWork ? 'field-hint form-error' : 'field-hint'}
+            aria-live="polite"
+          >
+            {invalidWork
+              ? t(
+                  '保存するには、参照できる仕事を選ぶか「参照しない」に変更してください。',
+                  'Select available work or choose None to save these changes.',
+                )
+              : unavailableWork
+                ? t(
+                    '仕事を参照できない間は実行を保留します。別の仕事を選ぶか、「参照しない」を選べます。',
+                    'Runs are on hold while the work is unavailable. Select another work item or choose None.',
+                  )
+                : !activeWork.length
+                  ? t(
+                      'このルームに参照できる仕事はありません。',
+                      'No work is available to link in this room.',
+                    )
+                  : t(
+                      '実行時に仕事の方針、共通の目的、試行の評価と教訓を読み取ります。ボットの権限や起床予約の担当は変わりません。',
+                      'The bot reads the work’s policy, shared objective, evaluations and lessons at run time. Permissions and wake-up ownership stay the same.',
+                    )}
+          </span>
+        </Field>
         {kind === 'imap' && (
           <>
             <Field
@@ -720,6 +820,7 @@ function AutomationEditor({
             busy={busy}
             disabled={
               unavailableRoom ||
+              invalidWork ||
               !roomId ||
               !botId ||
               Boolean(schedulePreview?.error) ||

@@ -1,4 +1,5 @@
 import { assertRoomWritable } from './room-state.js';
+import { availableContextWork, requireContextWork } from './automation-context.js';
 import { createHash } from 'node:crypto';
 import {
   ImapFlow,
@@ -143,8 +144,10 @@ export function createScheduler(
     const task = taskId ? store.get<Task>('tasks', taskId) : undefined;
     return Boolean(task && ACTIVE.has(task.status));
   };
-  const isRoomPaused = (automation: Automation): boolean =>
+  const isHeld = (automation: Automation): boolean =>
     stoppedRooms.has(automation.roomId) ||
+    (!!automation.contextWorkId &&
+      !availableContextWork(store, automation.roomId, automation.contextWorkId)) ||
     store.get<Room>('rooms', automation.roomId)?.paused === true ||
     Boolean(store.get<Room>('rooms', automation.roomId)?.deletion) ||
     Boolean(options.waitingForContext?.(automation.roomId, automation.botId));
@@ -189,11 +192,12 @@ export function createScheduler(
     // or redirecting a rule during a poll prevents that poll creating stale work.
     return Boolean(
       latest &&
-      !isRoomPaused(latest) &&
+      !isHeld(latest) &&
       (!automation.enabled || latest.enabled) &&
       currentSource(latest) === currentSource(automation) &&
       latest.roomId === automation.roomId &&
       latest.botId === automation.botId &&
+      latest.contextWorkId === automation.contextWorkId &&
       latest.prompt === automation.prompt,
     );
   };
@@ -208,6 +212,7 @@ export function createScheduler(
     const task = enqueueTask({
       roomId: automation.roomId,
       botId: automation.botId,
+      ...(automation.contextWorkId ? { contextWorkId: automation.contextWorkId } : {}),
       prompt,
       kind: 'automation',
     });
@@ -216,7 +221,7 @@ export function createScheduler(
   };
 
   function flushWebhooks(automation: Automation): Task | undefined {
-    if (isRoomPaused(automation) || isBusy(automation.id)) return;
+    if (isHeld(automation) || isBusy(automation.id)) return;
     const saved = state(automation.id);
     const events = saved.pendingWebhooks ?? [];
     if (!events.length) return;
@@ -262,7 +267,7 @@ export function createScheduler(
   }
 
   function flushMail(automation: Automation): Task | undefined {
-    if (isRoomPaused(automation) || isBusy(automation.id)) return;
+    if (isHeld(automation) || isBusy(automation.id)) return;
     if (automation.mailAccountId) assignedMailAccount(automation);
     const saved = state(automation.id);
     if (saved.sourceIdentity !== currentSource(automation)) return;
@@ -603,8 +608,10 @@ export function createScheduler(
     throwIfAborted(signal);
     const automation = getAutomation(id);
     assertRoomWritable(store, automation.roomId);
-    if (isRoomPaused(automation)) {
+    if (isHeld(automation)) {
       if (scheduled) return;
+      if (automation.contextWorkId)
+        requireContextWork(store, automation.roomId, automation.contextWorkId);
       throw Object.assign(
         new Error(
           options.waitingForContext?.(automation.roomId, automation.botId)
@@ -663,9 +670,12 @@ export function createScheduler(
           !store.get<Room>('rooms', automation.roomId)?.deletion
         ) {
           if (
-            ['schedule_finished', 'schedule_busy', 'room_paused'].includes(
-              (error as { code?: string })?.code ?? '',
-            )
+            [
+              'schedule_finished',
+              'schedule_busy',
+              'room_paused',
+              'context_work_unavailable',
+            ].includes((error as { code?: string })?.code ?? '')
           )
             throw error;
           if (automation.kind === 'schedule')
@@ -724,7 +734,7 @@ export function createScheduler(
     if (stopping) return;
     options.tickWork?.();
     for (const automation of store.list<Automation>('automations')) {
-      if (!automation.enabled || jobs.has(automation.id) || isRoomPaused(automation)) continue;
+      if (!automation.enabled || jobs.has(automation.id) || isHeld(automation)) continue;
       if (automation.kind === 'schedule') {
         const retryAfter = state(automation.id).scheduleRetryAfter;
         if (retryAfter && Date.parse(retryAfter) > clock()) continue;

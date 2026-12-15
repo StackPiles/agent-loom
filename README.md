@@ -272,6 +272,10 @@ Choose **Run once when available** to combine missed occurrences into one task w
 
 Calendar schedules preserve local clock times across daylight-saving changes. A nonexistent one-time local datetime is rejected; a recurring occurrence in a missing clock interval is skipped. If a local time occurs twice, the first occurrence is used. The Loom server must remain running; this feature does not power on or wake the computer. See [scheduled wake-up details](docs/SCHEDULES.md).
 
+### Use a work plan in an automation
+
+In **Automations**, edit a rule and choose **Linked work (optional)**. The bot and its teammates receive the current work-wide guidance, shared objective and reviewed results when they run or take over the task. The link is read-only. If the work becomes unavailable, runs are held until you restore access, choose another work item or select **None**. See [linking automations to work](docs/WORK_PLANS.md#link-an-automation-to-work).
+
 ### Let bots schedule their own continuations
 
 In the room editor, enable **Autonomous wake-ups** for the bot itself or enabled teammates in the same room. This is **off by default**, including for existing rooms. Tell the bot the purpose and what counts as completion. New bot-created one-time, daily and selected-weekday reservations, including direct requests such as “Every weekday at 09:00 Asia/Tokyo, review open work,” are saved without a separate approval for each wake-up. The bot retains an assignment or standing responsibility and records its progress. Current file, shell, browser, image and mail permissions still apply to the actions it performs.

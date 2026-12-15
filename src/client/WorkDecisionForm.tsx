@@ -46,13 +46,14 @@ export function WorkDecisionForm({
   const tasks = new Map(data.tasks.map((task) => [task.id, task]));
   const currentTasks = data.tasks.filter(
     (task) =>
-      task.workId === work.id &&
+      task.roomId === work.roomId &&
+      (task.workId === work.id || task.contextWorkId === work.id) &&
       task.kind !== 'learning' &&
       (activeStatuses.includes(task.status) || task.contextHold) &&
       !task.stopContext,
   );
   const source = (task: (typeof data.tasks)[number]) =>
-    reservationSource(task, (id) => tasks.get(id));
+    task.workId === work.id ? reservationSource(task, (id) => tasks.get(id)) : undefined;
   const live = (data.wakeups ?? []).filter(
     (w) =>
       w.workId === work.id &&
@@ -233,8 +234,8 @@ export function WorkDecisionForm({
           ) : whole ? (
             <p>
               {t(
-                'この仕事の現在・将来の作業に適用します。個々の予約内容は保持します。',
-                'Applies to current and future tasks in this work. Individual reservations keep their instructions.',
+                'この仕事と、この仕事を参照する自動化の現在・将来のタスクに適用します。個々の予約内容は保持します。',
+                'Applies to current and future tasks in this work and its linked automations. Individual reservations keep their instructions.',
               )}
             </p>
           ) : (

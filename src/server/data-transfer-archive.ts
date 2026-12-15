@@ -846,11 +846,18 @@ function validateWorkCompletionMetadata(
     const parsed = archivedStopContextSchema.safeParse(value.stopContext);
     if (!parsed.success) return invalid();
     const stop = parsed.data;
+    const contextStop =
+      value.contextWorkId !== undefined &&
+      (stop.reason === 'work_paused' ||
+        stop.reason === 'work_cancelled' ||
+        stop.reason === 'work_completed' ||
+        (stop.reason === 'work_superseded' && !!stop.decisionId));
+    const stoppedWorkId = contextStop ? value.contextWorkId : value.workId;
     if (
       (stop.reason === 'owner_stop' && stop.actorType !== 'owner') ||
       (stop.actorType === 'bot' && !stop.actorId) ||
       (stop.reason !== 'owner_stop' && !stop.workId) ||
-      (stop.workId !== undefined && stop.workId !== value.workId)
+      (stop.workId !== undefined && stop.workId !== stoppedWorkId)
     )
       return invalid();
     const work = stop.workId ? read('workItems', stop.workId) : undefined;
@@ -861,18 +868,19 @@ function validateWorkCompletionMetadata(
         stop.actorType !== 'owner' ||
         !decision ||
         decision.roomId !== value.roomId ||
-        decision.workId !== value.workId ||
+        decision.workId !== stop.workId ||
         !Array.isArray(decision.stoppedTaskIds) ||
         !decision.stoppedTaskIds.includes(value.id)
       )
         return invalid();
     }
     const cause = stop.causeTaskId ? read('tasks', stop.causeTaskId) : undefined;
+    const causeWorkId = cause?.contextWorkId ?? cause?.workId;
     if (
       (work && work.roomId !== value.roomId) ||
       (cause &&
         (cause.roomId !== value.roomId ||
-          (cause.workId !== undefined && cause.workId !== stop.workId) ||
+          (causeWorkId !== undefined && causeWorkId !== stop.workId) ||
           (stop.actorType === 'bot' && cause.botId !== stop.actorId)))
     )
       invalid();
@@ -1399,7 +1407,9 @@ export async function inspectArchiveDatabase(
       validateTaskInputMetadata(row.kind, value, readSavedRecord);
       validateWorkCompletionMetadata(row.kind, value, readSavedRecord);
       if (!validateSavedPlan(row.kind, value, readSavedRecord))
-        reject('The archive contains invalid work decisions, objective links or trial evidence.');
+        reject(
+          'The archive contains invalid work decisions, automation context, objective links or trial evidence.',
+        );
       if (row.kind === 'taskInputs') {
         const taskId = value.taskId as string;
         const group = taskInputCounts.get(taskId) ?? {

@@ -81,11 +81,12 @@ function currentTasks(store: Store, work: WorkItem) {
   const rows = store.db
     .prepare(
       `SELECT data FROM objects WHERE kind='tasks' AND json_extract(data,'$.roomId')=?
-      AND json_extract(data,'$.workId')=? AND json_extract(data,'$.stopContext') IS NULL
+      AND (json_extract(data,'$.workId')=? OR json_extract(data,'$.contextWorkId')=?)
+      AND json_extract(data,'$.stopContext') IS NULL
       AND (json_extract(data,'$.status') NOT IN ('completed','failed','stopped','interrupted')
         OR json_extract(data,'$.contextHold') IS NOT NULL) ORDER BY created_at,id`,
     )
-    .iterate(work.roomId, work.id) as IterableIterator<{ data: string }>;
+    .iterate(work.roomId, work.id, work.id) as IterableIterator<{ data: string }>;
   return Array.from(rows, (row) => JSON.parse(row.data) as Task).filter(
     (t) => t.kind !== 'learning' && (canAcceptTaskInput(t) || t.contextHold),
   );
@@ -93,7 +94,7 @@ function currentTasks(store: Store, work: WorkItem) {
 export function affectedTasks(store: Store, work: WorkItem, change: WorkChange) {
   const ids = new Set(change.targets.map((t) => t.id));
   return currentTasks(store, work).filter(
-    (t) => isWorkWide(change) || ids.has(reservationOf(store, t) ?? ''),
+    (t) => isWorkWide(change) || (t.workId === work.id && ids.has(reservationOf(store, t) ?? '')),
   );
 }
 function sameSet(a: string[], b: string[]) {
@@ -561,7 +562,9 @@ export class WorkDecisions {
           inputs.push(input);
           decision.revisedTaskIds.push(task.id);
           store.patch<Task>('tasks', task.id, {
-            workPolicy: policyStamp(next, wake),
+            ...(task.contextWorkId
+              ? { contextPolicyVersion: next.guidanceVersion }
+              : { workPolicy: policyStamp(next, wake) }),
             updatedAt: now(),
             ...(task.status === 'queued' && change.action === 'replace' && task.wakeupId
               ? {
