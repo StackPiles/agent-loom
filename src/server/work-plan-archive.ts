@@ -211,6 +211,57 @@ export function validateSavedPlan(
     }
     return true;
   }
+  if (
+    (kind === 'automations' || kind === 'tasks') &&
+    (value.contextWorkId !== undefined || value.contextPolicyVersion !== undefined)
+  ) {
+    const id = key.safeParse(value.contextWorkId);
+    if (!id.success || id.data.trim() !== id.data || !key.safeParse(value.roomId).success)
+      return false;
+    const source = read('workItems', id.data);
+    if (
+      !source ||
+      !sameRoom(source) ||
+      typeof source.workspacePath !== 'string' ||
+      value.workId !== undefined ||
+      value.workRunId !== undefined ||
+      value.wakeupId !== undefined ||
+      value.workPolicy !== undefined
+    )
+      return false;
+    if (kind === 'automations') return value.contextPolicyVersion === undefined;
+    // Both records keep their original workspace if the room moves. A later
+    // decision can supersede a saved task; never advance its stamp on restore.
+    const policyVersion = value.contextPolicyVersion;
+    if (
+      value.workspacePath !== source.workspacePath ||
+      typeof policyVersion !== 'number' ||
+      !Number.isSafeInteger(policyVersion) ||
+      policyVersion < 0 ||
+      policyVersion > Number(source.guidanceVersion ?? 0)
+    )
+      return false;
+    if (value.parentTaskId === undefined)
+      return value.kind === 'automation' && value.rootTaskId === value.id && value.depth === 0;
+    const parentId = key.safeParse(value.parentTaskId);
+    if (
+      !parentId.success ||
+      parentId.data === value.id ||
+      !key.safeParse(value.rootTaskId).success ||
+      value.rootTaskId === value.id ||
+      !version.safeParse(value.depth).success ||
+      (value.kind !== 'chat' && value.kind !== 'automation')
+    )
+      return false;
+    const parent = read('tasks', parentId.data);
+    if (!parent) return value.status === 'completed';
+    return (
+      sameRoom(parent) &&
+      parent.contextWorkId === id.data &&
+      parent.rootTaskId === value.rootTaskId &&
+      value.depth === Number(parent.depth) + 1
+    );
+  }
   if (kind === 'tasks' && value.workPolicy !== undefined) {
     const policy = policySchema.safeParse(value.workPolicy);
     if (!policy.success || !sameRoom(lookup('workItems', workId))) return false;
@@ -348,6 +399,19 @@ export function validateSavedPlan(
     return false;
   if (d.version !== d.change.baseVersion + 1 || d.version > Number(work?.decisionVersion ?? 0))
     return false;
+  const revised = new Set(d.revisedTaskIds);
+  for (const taskId of new Set([...d.stoppedTaskIds, ...revised, ...d.inFlightTaskIds])) {
+    const task = read('tasks', taskId);
+    if (task?.contextWorkId === undefined) continue;
+    if (
+      !sameRoom(task) ||
+      task.contextWorkId !== workId ||
+      (d.change.action !== 'guide' && d.change.action !== 'withdraw') ||
+      (revised.has(taskId) &&
+        (d.change.action !== 'guide' || Number(task.contextPolicyVersion) < d.version))
+    )
+      return false;
+  }
   if (d.proposalId) {
     const proposal = read('workProposals', d.proposalId);
     if (!scoped(proposal) || proposal?.decisionId !== d.id || proposal.status !== 'accepted')

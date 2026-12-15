@@ -711,7 +711,18 @@ test('owner impact preview is scoped and applies only the reviewed reservation a
   const selected = data.wakeups![0];
   selected.group = 'verify';
   data.wakeups!.push({ ...wakeup('second'), key: 'draft', group: 'compile' });
-  data.tasks = [{ ...task(), wakeupId: selected.id }];
+  data.tasks = [
+    { ...task(), wakeupId: selected.id },
+    {
+      ...task(),
+      id: 'linked',
+      kind: 'automation',
+      contextWorkId: selected.workId,
+      workId: undefined,
+      workRunId: undefined,
+      wakeupId: selected.id,
+    },
+  ];
   await mount((d) => <WorkDecisionForm work={d.workItems![0]} onSaved={() => {}} />, data, 'ja');
   assert.equal(button('影響を確認').disabled, true);
   await click(document.querySelector<HTMLInputElement>('.plan-pick input')!);
@@ -735,6 +746,43 @@ test('owner impact preview is scoped and applies only the reviewed reservation a
     reason: '依頼主の確認を待つ',
     targets: [{ id: selected.id, revision: 1 }],
   });
+});
+
+test('work-wide impact includes live linked tasks for guidance and withdrawal', async () => {
+  const { WorkDecisionForm } = await import('../src/client/WorkDecisionForm');
+  const data = activeFixture();
+  const item = data.workItems![0];
+  item.guidance = { id: 'guide', version: 1, instruction: 'Use primary sources.' };
+  const linked: Task = {
+    ...task(),
+    id: 'linked',
+    kind: 'automation',
+    contextWorkId: item.id,
+    workId: undefined,
+    workRunId: undefined,
+  };
+  data.tasks = [
+    task(),
+    linked,
+    { ...linked, id: 'held', status: 'failed', contextHold: 'waiting' },
+    { ...linked, id: 'learning', kind: 'learning' },
+    { ...linked, id: 'finished', status: 'completed' },
+    { ...linked, id: 'other', contextWorkId: 'other' },
+    { ...linked, id: 'elsewhere', roomId: 'room_other' },
+  ];
+  for (const action of ['guide', 'withdraw']) {
+    await mount(() => <WorkDecisionForm work={item} onSaved={() => {}} />, data);
+    await input(field<HTMLSelectElement>('Change'), action);
+    if (action === 'guide')
+      await input(field<HTMLTextAreaElement>('Standing guidance'), 'Review evidence.');
+    await input(field<HTMLTextAreaElement>('Reason for the change'), 'Owner review');
+    await click(button('Review impact'));
+    assert.match(document.body.textContent!, /3 current tasks are in scope/);
+    assert.match(document.body.textContent!, /linked automations/);
+    await click(button('Apply change'));
+    assert.deepEqual(mutations[0].body.expectedTaskIds, ['held', 'linked', 'task_active']);
+    assert.equal(mutations[0].body.change.action, action);
+  }
 });
 
 test('live revisions cannot silently retarget an open policy draft', async () => {

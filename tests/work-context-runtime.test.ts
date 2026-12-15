@@ -141,14 +141,15 @@ async function fixture(t: TestContext, pendingChecks?: string[]) {
     updatedAt: stamp,
   });
   const readWork = () => f.store.get<WorkItem>('workItems', work.id)!;
-  async function run(prompt: string) {
+  async function run(prompt: string, readOnly = false) {
     const before = requests.length;
     const task = f.controller.enqueueTask({
       roomId: source.roomId,
       botId: source.botId,
       kind: 'automation',
-      workId: work.id,
-      workRunId: source.rootTaskId,
+      ...(readOnly
+        ? { contextWorkId: work.id }
+        : { workId: work.id, workRunId: source.rootTaskId }),
       prompt,
     });
     const deadline = Date.now() + 12_000;
@@ -175,6 +176,41 @@ async function fixture(t: TestContext, pendingChecks?: string[]) {
   }
   return { ...f, run, readWork };
 }
+
+test(
+  'a linked automation refreshes read-only guidance in the real model request without work tools',
+  { timeout: 30_000 },
+  async (t) => {
+    const f = await fixture(t);
+    const work = f.readWork();
+    const update = (version: number, instruction: string) =>
+      f.store.patch<WorkItem>('workItems', work.id, {
+        guidance: { id: 'decision_' + version, version, instruction },
+        decisionVersion: version,
+        guidanceVersion: version,
+        objective: { goal: 'GOAL_1', question: 'QUESTION_2', criteria: 'CRITERIA_3' },
+      });
+    update(1, 'GUIDANCE_ONE');
+    const first = await f.run('External evidence from a watcher', true);
+    const latest = (body: RequestBody) =>
+      messageText(body.messages.findLast((m) => m.role === 'user')!.content);
+    assert.match(latest(first), /GUIDANCE_ONE/);
+    assert.match(latest(first), /supersedes conflicting older automation instructions/);
+    assert.match(latest(first), /GOAL_1/);
+    assert.doesNotMatch(latest(first), /submission-receipt.txt|next useful time/);
+    assert.ok(first.tools?.length);
+    assert.deepEqual(
+      first.tools.filter((tool) =>
+        ['work_plan', 'start_work', 'manage_work', 'manage_wakeup'].includes(tool.function.name),
+      ),
+      [],
+    );
+    update(2, 'GUIDANCE_TWO');
+    const second = await f.run('Another event', true);
+    assert.match(latest(second), /GUIDANCE_TWO/);
+    assert.doesNotMatch(latest(second), /GUIDANCE_ONE/);
+  },
+);
 
 test(
   'real Pi receives pending checks and refreshes them in subsequent tasks in the same session',

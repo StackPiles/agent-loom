@@ -2761,6 +2761,11 @@ svg {
   gap: 5px;
   align-items: center;
 }
+.automation-meta > .automation-work-context {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .automation-timing {
   display: flex;
   gap: 15px;

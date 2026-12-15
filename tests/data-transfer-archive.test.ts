@@ -2744,6 +2744,159 @@ test('oversized SQLite values are rejected before loading or parsing saved JSON'
   await rejectedImport(f, filename, /oversized database record/i, 413);
 });
 
+test('automation context keeps pinned history and superseded handoffs without work authority on transfer', async (t) => {
+  const f = await fixture(t);
+  const store = new Store(f.source);
+  const contextWorkId = 'work_fixture';
+  const roomId = 'room_lounge';
+  const decisionId = 'decision_guide';
+  const id = 'task_automation';
+  const child = 'task_handoff';
+  const at = '2026-11-06T00:00:00.000Z';
+  const stop = {
+    reason: 'work_superseded',
+    actorType: 'owner',
+    workId: contextWorkId,
+    decisionId,
+    at,
+  } as const;
+  try {
+    const work = store.patch<WorkItem>('workItems', contextWorkId, {
+      status: 'cancelled',
+      decisionVersion: 2,
+      guidanceVersion: 1,
+      guidance: { id: decisionId, version: 1, instruction: 'Review receipts' },
+    });
+    store.patch('rooms', roomId, { workspacePath: f.external });
+    store.patch('automations', 'automation_fixture', { roomId, contextWorkId });
+    const root = store.put<Task>('tasks', {
+      id,
+      roomId,
+      rootTaskId: id,
+      botId: 'bot_aster',
+      kind: 'automation',
+      depth: 0,
+      contextWorkId,
+      contextPolicyVersion: 1,
+      workspacePath: work.workspacePath,
+      status: 'stopped',
+      prompt: 'Review',
+      output: '',
+      inputTokens: 0,
+      outputTokens: 0,
+      createdAt: at,
+      updatedAt: at,
+      stopContext: { reason: 'work_cancelled', actorType: 'owner', workId: contextWorkId, at },
+    });
+    store.put<Task>('tasks', {
+      ...root,
+      id: child,
+      kind: 'chat',
+      parentTaskId: id,
+      depth: 1,
+      contextPolicyVersion: 0,
+      stopContext: stop,
+    });
+    store.put<Task>('tasks', {
+      ...root,
+      id: 'task_archived_handoff',
+      parentTaskId: 'purged_root',
+      rootTaskId: 'purged_root',
+      depth: 1,
+      status: 'completed',
+      stopContext: undefined,
+      archivedAt: at,
+    });
+    for (const reason of ['work_completed', 'work_paused'] as const) {
+      const taskId = 'task_' + reason;
+      store.put<Task>('tasks', {
+        ...root,
+        id: taskId,
+        rootTaskId: taskId,
+        stopContext: { reason, actorType: 'owner', workId: contextWorkId, at },
+      });
+    }
+    store.put('workDecisions', {
+      id: decisionId,
+      roomId,
+      workId: contextWorkId,
+      version: 1,
+      createdAt: at,
+      messageId: 'purged_message',
+      change: {
+        action: 'guide',
+        instruction: 'Review receipts',
+        reason: 'Evidence',
+        baseVersion: 0,
+        targets: [],
+      },
+      before: [],
+      replaces: [],
+      stoppedTaskIds: [child],
+      revisedTaskIds: [id],
+      inFlightTaskIds: [child],
+    });
+  } finally {
+    store.close();
+  }
+  for (const [kind, recordId, patch] of [
+    ['automations', 'automation_fixture', { contextWorkId: 'missing' }],
+    ['automations', 'automation_fixture', { contextWorkId: null }],
+    ['automations', 'automation_fixture', { roomId: 'room_external' }],
+    ['automations', 'automation_fixture', { contextPolicyVersion: 1 }],
+    ['tasks', id, { contextWorkId: undefined, stopContext: undefined }],
+    ['tasks', id, { workspacePath: f.external }],
+    ['tasks', id, { kind: 'chat' }],
+    ['tasks', id, { workId: contextWorkId }],
+    ['tasks', id, { workRunId: 'run_fixture' }],
+    ['tasks', id, { wakeupId: 'wake_fixture' }],
+    ['tasks', id, { workPolicy: { guidance: 1, reservation: 0 } }],
+    ['tasks', id, { contextPolicyVersion: undefined }],
+    ['tasks', id, { contextPolicyVersion: -1 }],
+    ['tasks', id, { contextPolicyVersion: 0.5 }],
+    ['tasks', id, { contextPolicyVersion: 2 }],
+    ['tasks', id, { roomId: 'room_external', stopContext: undefined }],
+    ['tasks', child, { parentTaskId: 'task_fixture' }],
+    ['tasks', child, { parentTaskId: 'missing' }],
+    ['tasks', child, { depth: 0 }],
+    ['tasks', child, { rootTaskId: child }],
+    ['tasks', child, { kind: 'learning' }],
+    ['tasks', child, { stopContext: { ...stop, workId: 'missing' } }],
+    ['tasks', child, { stopContext: { ...stop, decisionId: 'missing' } }],
+    ['tasks', child, { stopContext: { ...stop, decisionId: undefined, reason: 'work_deferred' } }],
+    ['workDecisions', decisionId, { stoppedTaskIds: [] }],
+    ['workDecisions', decisionId, { revisedTaskIds: [child] }],
+  ] as const) {
+    await rejectedDatabaseChange(f, /automation context|task stop metadata/, (db) => {
+      const record = saved(db, kind, recordId)!;
+      db.prepare('UPDATE objects SET data=? WHERE kind=? AND id=?').run(
+        JSON.stringify({ ...record, ...patch }),
+        kind,
+        recordId,
+      );
+    });
+  }
+  await exportFixture(f);
+  await importFixture(f);
+  const db = new DatabaseSync(path.join(f.stage, 'loom.sqlite'), { readOnly: true });
+  try {
+    const automation = saved(db, 'automations', 'automation_fixture')!;
+    assert.equal(automation.enabled, false);
+    assert.equal(automation.contextWorkId, contextWorkId);
+    assert.equal(saved(db, 'workItems', contextWorkId)!.status, 'cancelled');
+    assert.equal(saved(db, 'tasks', id)!.contextPolicyVersion, 1);
+    assert.equal(saved(db, 'tasks', 'task_archived_handoff')!.archivedAt, at);
+    const handoff = saved(db, 'tasks', child)!;
+    assert.equal(handoff.contextWorkId, contextWorkId);
+    assert.equal(handoff.workspacePath, path.join(f.destination, 'workspace'));
+    assert.equal(handoff.contextPolicyVersion, 0);
+    assert.equal(handoff.workId, undefined);
+    assert.deepEqual(handoff.stopContext, stop);
+  } finally {
+    db.close();
+  }
+});
+
 test('held reservations, decisions, proposal evidence and essential trial checks survive transfer without resuming', async (t) => {
   const f = await fixture(t);
   const store = new Store(f.source);

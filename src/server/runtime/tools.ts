@@ -887,6 +887,7 @@ export function createTools(context: ToolContext): ToolRegistry {
             total: rules.length,
             automations: selected.map((rule) => ({
               id: rule.id,
+              ...(rule.contextWorkId ? { contextWorkId: rule.contextWorkId } : {}),
               name: rule.name,
               kind: rule.kind,
               enabled: rule.enabled,

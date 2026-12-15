@@ -1049,6 +1049,7 @@ export class Controller implements RuntimeHost {
     if (this.store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status)).length >= 200)
       problem('The task queue is full. Stop queued work before resuming.', 429);
     this.validateTarget(task.roomId, task.botId);
+    if (task.contextWorkId) this.work.assertAdmission(task, undefined, task.id);
     if (task.workId) {
       const work = required<WorkItem>(this.store, 'workItems', task.workId);
       if (work.status !== 'active')

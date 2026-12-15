@@ -42,6 +42,18 @@ Include all live members when setting a group rule. Use an empty `targets` array
 
 The server stores provenance, replaced decision references, before images, the new policy and affected task state in one SQLite transaction. A handoff inherits the policy for its branch. The scheduler checks the current group and reservation before dispatch. Task admission, recovery and the pre-operation boundary check the applicable policy. Eligible tasks receive a durable immediate input for replanning. Other affected tasks stop. Old approvals are superseded. Operations already issued can finish and record their results. An unresolved operation at a policy stop requires review. Releasing the reservation never acknowledges that operation.
 
+## Link an automation to work
+
+For example, a weekly report and an incoming-mail rule can share a goal and the results of a writing trial. Each rule keeps its own trigger and instructions.
+
+1. In **Automations**, create or edit a rule. Choose its room and bot.
+2. Under **Linked work (optional)**, select active work in the same room and workspace, then save. You can link a scheduled wake-up, interval, page watch, webhook or incoming-mail rule. Existing rules stay unlinked until the owner selects a work item.
+3. If the work becomes unavailable, Loom holds new runs. Check the work's status, its original workspace, whether its creator is still an enabled room member and any actions with uncertain outcomes. Restore access, select a different work item or choose **None** to remove the link. Calendar rules still follow the [missed-wake-up policy](SCHEDULES.md#timing-recovery-and-overlapping-work).
+
+At each run and handoff, the bot receives the current owner guidance and a bounded summary of the shared objective and reviewed results when available. Work-wide guidance takes precedence over conflicting instructions in the rule. Setting or withdrawing guidance includes active linked tasks in the impact review and applies the same replanning and stop rules described above.
+
+The link grants read-only context. The task keeps its own identity and tool permissions. It cannot use the link to edit the work plan or manage reservations. Changes to individual reservations leave the automation alone. For example, holding a delivery reservation still lets the incoming-mail rule run. To pause the rule itself, disable it in **Automations**.
+
 ## Track an objective without adding a timer
 
 From an unbound conversation task, `start_work` takes `name`, `purpose`, a [full checkpoint](API.md#autonomous-work-and-wake-ups) and optional `workKind`. It can include either an `objective` or an `objectiveWorkId`. It does not create a reservation or enable scheduling.

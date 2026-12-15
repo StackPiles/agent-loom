@@ -297,6 +297,10 @@ export interface Task {
   kind: 'chat' | 'automation' | 'learning';
   /** Durable work identity survives scheduled wake-ups and bot handoffs. */
   workId?: string;
+  /** An automation's read-only reference, independent of work membership. */
+  contextWorkId?: string;
+  /** Work-wide guidance version captured by the server for this reference. */
+  contextPolicyVersion?: number;
   /** One business occurrence, including its one-time continuations. */
   workRunId?: string;
   wakeupId?: string;
@@ -445,6 +449,8 @@ export interface Memory {
 }
 export interface Automation {
   id: string;
+  /** Optional owner-selected source of current work guidance and lessons. */
+  contextWorkId?: string;
   name: string;
   kind: 'interval' | 'schedule' | 'url_watch' | 'webhook' | 'imap';
   enabled: boolean;

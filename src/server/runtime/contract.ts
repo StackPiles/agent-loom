@@ -57,6 +57,7 @@ export type NewTask = Pick<Task, 'roomId' | 'botId' | 'prompt'> &
       | 'kind'
       | 'notificationReply'
       | 'workId'
+      | 'contextWorkId'
       | 'workRunId'
       | 'wakeupId'
       | 'inputImageIds'

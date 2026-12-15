@@ -17,6 +17,8 @@ The initial time zone follows the browser. Choose **Asia/Tokyo** for Japan. Loom
 
 Use an interval rule for “every 30 minutes.” Use a calendar wake-up for “every morning at 09:00”; a 1,440-minute interval is not a fixed local clock-time schedule.
 
+To use a work item's guidance and reviewed results, choose **Linked work (optional)** when editing the rule. This also works for interval, URL, webhook and mail triggers. The rule keeps its own schedule and missed-wake-up policy. Runs are held while the work is unavailable. See [linking automations to work](WORK_PLANS.md#link-an-automation-to-work).
+
 ## Timing, recovery and overlapping work
 
 The scheduler checks about every **five seconds**. This is task admission timing, not a guarantee that inference starts at the exact second. Available model capacity and approvals can delay the resulting task.

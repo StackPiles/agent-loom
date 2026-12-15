@@ -1,4 +1,5 @@
 import { assertRoomWritable } from './room-state.js';
+import { requireContextWork } from './automation-context.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Automation, Bot, Room, Snapshot, Task } from '../shared/types.js';
@@ -35,6 +36,7 @@ export const automationSchema = z.object({
   sourceUrl: z.string().max(2000),
   enabled: z.boolean(),
   schedule: calendarScheduleSchema.optional(),
+  contextWorkId: short.nullish(),
   mailAccountId: short.nullish(),
   imap: mailConnectionSchema.optional(),
 });
@@ -115,6 +117,19 @@ export function saveAutomation(
   if (room.archived) problem('Restore this room before configuring an automation.', 409);
   if (!bot.enabled || !room.botIds.includes(bot.id))
     problem('Choose an enabled bot that belongs to this room.');
+  const contextWorkId =
+    input.contextWorkId === undefined
+      ? existing?.contextWorkId
+      : (input.contextWorkId ?? undefined);
+  // Leave a paused reference editable. Never move it or enable it without rechecking scope.
+  if (
+    contextWorkId &&
+    (contextWorkId !== existing?.contextWorkId ||
+      existing.roomId !== room.id ||
+      existing.botId !== bot.id ||
+      (!existing.enabled && input.enabled))
+  )
+    requireContextWork(store, room.id, contextWorkId);
   const timing = scheduleTiming(input, existing);
   if (input.kind === 'url_watch') {
     let url: URL;
@@ -154,6 +169,7 @@ export function saveAutomation(
   const automation: Automation = {
     ...fields,
     ...timing,
+    contextWorkId,
     mailAccountId,
     id: automationId,
     createdAt: existing?.createdAt ?? now(),
@@ -301,6 +317,7 @@ export function prepareAutomationChange(
     roomId: room.id,
     botId: bot.id,
     prompt: args.prompt ?? existing?.prompt,
+    contextWorkId: existing?.contextWorkId,
     intervalMinutes: args.intervalMinutes ?? existing?.intervalMinutes ?? 60,
     sourceUrl: args.sourceUrl ?? existing?.sourceUrl ?? '',
     enabled:
@@ -392,6 +409,7 @@ export function prepareAutomationChange(
         : {}),
       enabled: input.enabled,
       instructions: input.prompt,
+      ...(input.contextWorkId ? { contextWorkId: input.contextWorkId } : {}),
       ...(input.kind === 'url_watch' ? { sourceUrl: input.sourceUrl } : {}),
       ...(input.imap ? { imap: input.imap } : {}),
       ...(input.mailAccountId

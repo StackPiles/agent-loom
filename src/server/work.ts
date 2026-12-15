@@ -1,4 +1,5 @@
 import { assertRoomWritable } from './room-state.js';
+import { requireContextWork } from './automation-context.js';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -207,6 +208,7 @@ export class WorkService {
     return resolve(room.workspacePath || this.store.settings().workspacePath);
   }
   private workFor(task: Task, workId: string): WorkItem {
+    if (task.contextWorkId) problem('This automation has read-only work context.');
     const work = required<WorkItem>(this.store, 'workItems', workId);
     if (work.roomId !== task.roomId || (task.workId && task.workId !== work.id))
       problem('Work must belong to the current room and task. Do not replace its work identity.');
@@ -240,6 +242,12 @@ export class WorkService {
 
   assertTask(taskId: string, allowFinalResponse = false): void {
     const task = required<Task>(this.store, 'tasks', taskId);
+    if (task.contextWorkId) {
+      requireContextWork(this.store, task.roomId, task.contextWorkId, task);
+      const { room } = this.actor(taskId, false);
+      if (room.paused) problem('This room is paused.');
+      return;
+    }
     if (!task.workId || task.kind === 'learning') return;
     const work = this.workFor(task, task.workId);
     if (this.disposedTask(task, work))
@@ -486,7 +494,7 @@ export class WorkService {
   createWork(taskId: string, raw: CreateWorkInput): WorkItem {
     const input = createWorkSchema.parse(raw);
     const { task, room, bot, policy } = this.actor(taskId, false);
-    if (room.paused || task.workId || task.kind !== 'chat')
+    if (room.paused || task.workId || task.contextWorkId || task.kind !== 'chat')
       problem('Start a new work item only from a free conversation task in an active room.');
     if (input.checkpoint.uncertainActions.length)
       problem('Review uncertain actions before starting new work.');
@@ -558,6 +566,7 @@ export class WorkService {
   manageWakeup(taskId: string, raw: WakeupInput): { work: WorkItem; wakeup: Wakeup } {
     const input = wakeupInputSchema.parse(raw);
     const { task, room, bot, policy } = this.actor(taskId);
+    if (task.contextWorkId) problem('This automation has read-only work context.');
     this.assertTask(taskId);
     const existingById = input.wakeupId
       ? required<Wakeup>(this.store, 'wakeups', input.wakeupId)
@@ -970,12 +979,8 @@ export class WorkService {
       (finishingTaskId && work.checkpoint.uncertainActions.length)
     )
       problem('Review the uncertain operations before completing this work.');
-    const taskIds = new Set(
-      this.store
-        .list<Task>('tasks')
-        .filter((task) => task.workId === work.id)
-        .map((task) => task.id),
-    );
+    const tasks = this.store.list<Task>('tasks');
+    const taskIds = new Set(tasks.filter((task) => task.workId === work.id).map((task) => task.id));
     const unknownMail = this.unreviewedMail(taskIds);
     if (unknownMail.length && (finishingTaskId || !input.checkpoint))
       problem(
@@ -1263,11 +1268,20 @@ export class WorkService {
     }
     // Revocation/decisions are committed before aborting anything or yielding.
     this.host.changed();
-    await Promise.allSettled(
-      stopping.map((item) => {
-        return this.host.stopTask(item.taskId!, stoppingContexts.get(item.taskId!));
-      }),
-    );
+    // A context consumer is not an outstanding item in the completion review.
+    // Revoke its access as soon as the reference becomes unavailable.
+    const readers =
+      updated.status === 'completed'
+        ? tasks.filter((task) => task.contextWorkId === work.id && ACTIVE.has(task.status))
+        : [];
+    await Promise.allSettled([
+      ...stopping.map((item) =>
+        this.host.stopTask(item.taskId!, stoppingContexts.get(item.taskId!)),
+      ),
+      ...readers.map((task) =>
+        this.host.stopTask(task.id, this.stopContext(work, 'work_completed', finishingTaskId)),
+      ),
+    ]);
     return required<WorkItem>(this.store, 'workItems', work.id);
   }
 
@@ -1297,7 +1311,9 @@ export class WorkService {
         .list<Task>('tasks')
         .filter(
           (task) =>
-            task.workId === work.id && task.id !== finishingTaskId && ACTIVE.has(task.status),
+            (task.workId === work.id || task.contextWorkId === work.id) &&
+            task.id !== finishingTaskId &&
+            ACTIVE.has(task.status),
         )
         .map((task) =>
           this.host.stopTask(
@@ -1714,9 +1730,30 @@ export class WorkService {
     input: NewTask,
     parent?: Task,
     resumingTaskId?: string,
-  ): Pick<Task, 'workId' | 'workRunId' | 'wakeupId' | 'workPolicy'> {
+  ): Pick<
+    Task,
+    'workId' | 'workRunId' | 'wakeupId' | 'workPolicy' | 'contextWorkId' | 'contextPolicyVersion'
+  > {
     if (input.kind === 'learning') return {};
     const workId = parent?.workId ?? input.workId;
+    const contextWorkId = parent?.contextWorkId ?? input.contextWorkId;
+    if (contextWorkId) {
+      if (
+        workId ||
+        input.workRunId ||
+        input.wakeupId ||
+        (parent &&
+          (parent.contextWorkId !== contextWorkId ||
+            (input.contextWorkId && input.contextWorkId !== contextWorkId))) ||
+        (!parent && !resumingTaskId && input.kind !== 'automation')
+      )
+        problem('A read-only automation reference cannot change work identity.');
+      const previous = resumingTaskId
+        ? required<Task>(this.store, 'tasks', resumingTaskId)
+        : parent;
+      const source = requireContextWork(this.store, input.roomId, contextWorkId, previous);
+      return { contextWorkId, contextPolicyVersion: source.guidanceVersion ?? 0 };
+    }
     if (!workId) return {};
     if (parent?.workId && input.workId && parent.workId !== input.workId)
       problem('A handoff cannot change its work identity.');
