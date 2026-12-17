@@ -129,3 +129,9 @@ The next work task receives the objective, owner policy, recent results, evidenc
 - `GET /api/work-proposals/:id` returns the current targets and affected task IDs. Discuss by replying to the notification. Send `answer: "accept"` or `answer: "decline"` with `expectedTaskIds` to `POST /api/work-proposals/:id`. Acceptance rechecks the policy version, targets, active occurrence and any cited trial revision. Declining keeps the current policy. Review changes to stale proposals before asking for a revision.
 
 Work history is persisted alongside the room and travels with a validated data export. Deleting the room removes these records. Older rooms require no conversion. Ordinary conversation adds no automatic inference pass. The connected model and the quality of evidence still determine which experiments it proposes and whether its conclusions are useful.
+
+## Review idle task work
+
+Set `checkpoint.continueWhenIdle` to true only for an explicitly authorized next step that can proceed now. After at least 15 minutes without activity, Loom can queue one review under the same work occurrence. It consumes the flag atomically and requires a change in recorded completed progress before another review. A review checks results before continuing. It never marks work complete on its own.
+
+Use pending checks for dependencies or owner input and a reservation for a requested time. Standing work, old checkpoints without the flag, holds, unresolved operations, pending checks, existing schedules and disabled autonomous wake-ups do not start a review. Room limits still apply.

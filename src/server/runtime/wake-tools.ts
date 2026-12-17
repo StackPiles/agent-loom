@@ -33,6 +33,12 @@ const checkpoint = Type.Object(
     summary: Type.String({ maxLength: 4_000 }),
     completed: Type.String({ maxLength: 4_000 }),
     nextStep: Type.String({ maxLength: 4_000 }),
+    continueWhenIdle: Type.Optional(
+      Type.Boolean({
+        description:
+          'Request a one-time review after 15 minutes idle only for actionable unfinished work. Never set while waiting on the owner, an approval, another result or a scheduled time.',
+      }),
+    ),
     references: Type.Array(text(1_000), { maxItems: 24 }),
     doneWhen: text(2_000),
     pendingChecks: Type.Optional(
@@ -156,6 +162,7 @@ const planCheckpoint = Type.Object({
   summary: field,
   completed: field,
   nextStep: field,
+  continueWhenIdle: Type.Optional(Type.Boolean()),
   references: Type.Array(field),
   doneWhen: field,
   pendingChecks: Type.Optional(Type.Array(field)),

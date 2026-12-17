@@ -226,6 +226,43 @@ export function getTaskStatus(
     hasPendingApproval: history ? (history.approvals.byTask.get(task.id) ?? []).some((item) => item.status === 'pending') : data.approvals.some((item) => item.taskId === task.id && item.status === 'pending'),
     connected,
   });
+  if (task.modelRecovery && connected !== false && !task.contextHold) {
+    const extra = task.correctedEmptyReply ? 1 : 0;
+    const count = (task.automaticRetryAttempts ?? 0) + extra;
+    const ja = locale === 'ja';
+    if (task.status === 'failed') {
+      const labels = {
+        waiting: ja ? '自動復旧待ち' : 'Waiting for automatic retry',
+        review: ja ? '操作結果の確認待ち' : 'Review required before retry',
+        exhausted: ja ? '自動復旧失敗・要確認' : 'Automatic retries exhausted',
+      };
+      if (task.modelRecovery !== 'retrying') {
+        const waiting = task.modelRecovery === 'waiting';
+        presentation = {
+          ...presentation,
+          label: labels[task.modelRecovery] + (waiting ? ` (${count + 1}/${2 + extra})` : ''),
+          detail: waiting
+            ? ja
+              ? 'モデル応答の異常を検出しました。再開前に操作履歴を再確認します。'
+              : 'Model response failed. Operation history will be checked before retry.'
+            : ja
+              ? '実行履歴と操作結果を確認してから再開してください。'
+              : 'Check the history and operation results before resuming.',
+        };
+      }
+    } else if (
+      task.modelRecovery === 'retrying' &&
+      presentation.active &&
+      presentation.phase !== 'approval' &&
+      !data.queue.waitingTasks?.some((t) => t.taskId === task.id && t.reason === 'paused')
+    ) {
+      presentation = {
+        ...presentation,
+        label:
+          (ja ? '自動復旧中' : 'Retrying') + ` (${count}/${2 + extra}) · ${presentation.label}`,
+      };
+    }
+  }
   if (task.status === 'failed' && task.contextHold) {
     presentation = {
       ...presentation,

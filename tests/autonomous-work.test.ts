@@ -889,3 +889,121 @@ test('independent format failures retry across restart and hold only their own a
   reopened.controller.resume(id);
   assert.deepEqual(reopened.store.get<WorkItem>('workItems', work.id)?.independentFailureIds, []);
 });
+
+test('idle review requires explicit actionable work and consumes the checkpoint only once', async (t) => {
+  const f = await fixture(t);
+  const source = f.task();
+  const w = f.controller.createWork(source.id, {
+    name: 'Review',
+    purpose: 'Finish review',
+    checkpoint: { ...reservation.checkpoint!, continueWhenIdle: true },
+  });
+  f.controller.updateTask(source.id, { status: 'completed' });
+  const reviews = () =>
+    f.store.list<Task>('tasks').filter((x) => x.workId === w.id && x.id !== source.id);
+  f.advance(initial + 899999);
+  f.controller.tickWork();
+  assert.equal(reviews().length, 0);
+  f.advance(initial + 900000);
+  f.controller.tickWork();
+  assert.equal(reviews().length, 1);
+  assert.equal(reviews()[0].workRunId, source.rootTaskId);
+  f.controller.updateTask(reviews()[0].id, { status: 'completed' });
+  f.advance(initial + 1800000);
+  f.controller.tickWork();
+  assert.equal(reviews().length, 1);
+  assert.equal(f.store.get<WorkItem>('workItems', w.id)?.checkpoint.continueWhenIdle, undefined);
+});
+for (const reason of [
+  'legacy',
+  'standing',
+  'pending',
+  'paused',
+  'disabled',
+  'reservation',
+  'uncertain',
+  'running',
+]) {
+  test('no idle review for ' + reason, async (t) => {
+    const f = await fixture(t, reason !== 'disabled');
+    const source = f.task();
+    const w = f.controller.createWork(source.id, {
+      name: 'Review',
+      purpose: 'Finish review',
+      workKind: reason === 'standing' ? 'standing' : 'task',
+      checkpoint: {
+        ...reservation.checkpoint!,
+        continueWhenIdle: reason === 'legacy' ? undefined : true,
+        pendingChecks: reason === 'pending' ? ['Ask owner'] : [],
+      },
+    });
+    if (reason === 'paused') f.store.patch<Room>('rooms', source.roomId, { paused: true });
+    if (reason === 'uncertain')
+      f.controller.saveOperation({
+        key: 'unknown',
+        taskId: source.id,
+        status: 'started',
+        toolName: 'run_command',
+        args: {},
+        updatedAt: new Date().toISOString(),
+      });
+    if (reason === 'reservation')
+      f.controller.manageWakeup(source.id, {
+        operation: 'upsert',
+        key: 'later',
+        reason: 'Check later',
+        prompt: 'Check later',
+        workId: w.id,
+        schedule: {
+          type: 'once',
+          dateTime: '2030-01-16T08:00',
+          timeZone: 'UTC',
+          missedRunPolicy: 'run_once',
+        },
+      });
+    if (reason !== 'running') f.controller.updateTask(source.id, { status: 'completed' });
+    f.advance(initial + 1800000);
+    f.controller.tickWork();
+    assert.equal(f.store.list<Task>('tasks').length, 1);
+  });
+}
+
+test('standalone model retries survive restart, respect pause, and hold for newer work', async (t) => {
+  const f = await fixture(t);
+  const source = f.task();
+  await Promise.resolve();
+  f.controller.updateTask(source.id, {
+    status: 'failed',
+    retryableModelFailure: true,
+    error: 'test',
+  });
+  const next = await f.restart();
+  const read = () => next.store.get<Task>('tasks', source.id)!;
+  f.advance(initial + 59999);
+  next.controller.tickWork();
+  assert.equal(read().status, 'failed');
+  next.store.patch<Room>('rooms', source.roomId, { paused: true });
+  f.advance(initial + 60000);
+  next.controller.tickWork();
+  assert.equal(read().status, 'failed');
+  next.store.patch<Room>('rooms', source.roomId, { paused: false });
+  next.controller.tickWork();
+  assert.equal(read().automaticRetryAttempts, 1);
+  await Promise.resolve();
+  next.controller.updateTask(source.id, {
+    status: 'failed',
+    retryableModelFailure: true,
+    error: 'test',
+  });
+  next.controller.enqueueTask({
+    roomId: source.roomId,
+    botId: source.botId,
+    prompt: 'A later request',
+  });
+  f.advance(initial + 239999);
+  next.controller.tickWork();
+  assert.equal(read().modelRecovery, 'waiting');
+  f.advance(initial + 240000);
+  next.controller.tickWork();
+  assert.equal(read().modelRecovery, 'review');
+});

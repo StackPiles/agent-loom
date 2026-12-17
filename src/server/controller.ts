@@ -60,6 +60,7 @@ import { TaskInputSupersededError } from '../shared/task-inputs.js';
 import { listTaskInputs, markTaskInputsDelivered, receiveTaskInput } from './task-inputs.js';
 import { reconcileAutomaticTaskHistory } from './task-history.js';
 import { recoverLegacyUpdateWork } from './update-work-recovery.js';
+import { RETRY_DELAYS_MS } from '../shared/work.js';
 import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
 import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
@@ -116,6 +117,7 @@ export class Controller implements RuntimeHost {
   private readonly snapshotChanges = new SnapshotChanges();
   private readonly stopObservingStore: () => void;
   private taskHistoryDirty = true;
+  private readonly standaloneRetries = new Set<string>();
   private readonly contextHeldTasks = new Set<string>();
   private readonly learning: LearningStore;
   private readonly scheduling: SchedulingService;
@@ -159,6 +161,7 @@ export class Controller implements RuntimeHost {
     );
     // A process restart must never silently repeat a side effect.
     for (const task of store.list<Task>('tasks')) {
+      if (task.modelRecovery === 'waiting' && !task.workId) this.standaloneRetries.add(task.id);
       if (task.contextHold && !deletingRooms.has(task.roomId)) this.contextHeldTasks.add(task.id);
       if (deletingRooms.has(task.roomId) || !ACTIVE.has(task.status)) continue;
       if (task.stopContext) {
@@ -509,12 +512,70 @@ export class Controller implements RuntimeHost {
     this.changed();
   }
 
+  getTaskInputs() {
+    return listTaskInputs(this.store);
+  }
+
+  canRetryModel(taskId: string): boolean {
+    const task = this.getTask(taskId);
+    if (!task || task.stopContext || task.archivedAt || task.kind === 'learning') return false;
+    const room = this.getRoom(task.roomId);
+    if (!room || room.archived || room.deletion) return false;
+    const work = task.workId ? this.store.get<WorkItem>('workItems', task.workId) : undefined;
+    if (
+      task.workId &&
+      (!work ||
+        work.checkpoint.uncertainActions.length ||
+        !['active', 'blocked'].includes(work.status) ||
+        work.finishedByTaskId)
+    )
+      return false;
+    const related = this.store
+      .list<Task>('tasks')
+      .filter(
+        (t) =>
+          t.roomId === task.roomId &&
+          (work ? t.workId === work.id : t.rootTaskId === task.rootTaskId),
+      );
+    return automaticTaskRecoveryAllowed(this.store, work, new Set(related.map((t) => t.id)));
+  }
+
   updateTask(taskId: string, patch: Partial<Task>, cause?: TaskUpdateCause) {
     if (patch.status === 'failed' && patch.contextHold === 'waiting') {
       this.holdConversation(taskId, patch);
       return;
     }
+    if (patch.status === 'failed' && patch.retryableModelFailure) {
+      const previous = this.getTask(taskId);
+      if (
+        previous &&
+        previous.kind !== 'learning' &&
+        (previous.workId ||
+          (previous.kind === 'chat' && !previous.parentTaskId && !previous.contextWorkId))
+      ) {
+        const retry = RETRY_DELAYS_MS[previous.automaticRetryAttempts ?? 0];
+        patch = {
+          ...patch,
+          modelRecovery: !this.canRetryModel(taskId)
+            ? 'review'
+            : retry === undefined
+              ? 'exhausted'
+              : 'waiting',
+        };
+      }
+    }
+    if (
+      patch.status &&
+      ['failed', 'interrupted', 'stopped'].includes(patch.status) &&
+      !patch.modelRecovery
+    )
+      patch = { ...patch, modelRecovery: undefined };
     const task = this.store.patch<Task>('tasks', taskId, { ...patch, updatedAt: now() });
+    if (patch.status === 'failed' && task.modelRecovery) {
+      if (task.modelRecovery === 'waiting') {
+        if (!task.workId) this.standaloneRetries.add(task.id);
+      } else this.notifyModelFailure(task);
+    }
     if ('status' in patch || 'workId' in patch || 'roomId' in patch) this.taskHistoryDirty = true;
     // A runtime-confirmed update checkpoint briefly uses stopped while its
     // session is saved. It is not a failed work occurrence. Keep real stops,
@@ -943,6 +1004,20 @@ export class Controller implements RuntimeHost {
       },
     );
     if (!ACTIVE.has(task.status)) {
+      if (
+        task.status === 'failed' &&
+        task.modelRecovery === 'waiting' &&
+        context.reason === 'owner_stop'
+      ) {
+        this.standaloneRetries.delete(task.id);
+        this.updateTask(task.id, {
+          status: 'stopped',
+          stopContext: context,
+          modelRecovery: undefined,
+          retryableModelFailure: undefined,
+          error: taskInterruptionMessage(context.reason),
+        });
+      }
       // Update preparation briefly settles a paused task as stopped before
       // restoring its held queue. A deliberate stop must cancel that recovery
       // even if the Pi execution has already finished its cleanup.
@@ -1071,6 +1146,9 @@ export class Controller implements RuntimeHost {
       error: undefined,
       stopContext: undefined,
       automaticRetryAttempts,
+      correctedEmptyReply:
+        automaticRetryAttempts === undefined ? undefined : task.correctedEmptyReply,
+      modelRecovery: automaticRetryAttempts && task.modelRecovery ? 'retrying' : undefined,
       retryableModelFailure: undefined,
       contextHold: undefined,
       completedAt: undefined,
@@ -1087,6 +1165,7 @@ export class Controller implements RuntimeHost {
     if (this.closing || this.maintenance) return;
     if (this.runtime) {
       this.retryBlockedWork();
+      this.retryStandaloneChats();
       this.resumeReleasedContextTasks();
     }
     this.work.tick();
@@ -1125,6 +1204,110 @@ export class Controller implements RuntimeHost {
     }
   }
 
+  private notifyModelFailure(task: Task) {
+    const ja = /[ぁ-んァ-ヶ一-龯]/u.test(task.prompt);
+    this.notify({
+      roomId: task.roomId,
+      taskId: task.id,
+      title:
+        task.modelRecovery === 'review'
+          ? ja
+            ? '自動復旧を保留しました'
+            : 'Automatic retry held for review'
+          : ja
+            ? '自動復旧できませんでした'
+            : 'Automatic retries exhausted',
+      body: ja
+        ? '実行履歴と操作結果を確認してから再開してください。'
+        : 'Check the execution history and operation results before resuming.',
+    });
+  }
+
+  private retryStandaloneChats(): void {
+    for (const id of this.standaloneRetries) {
+      const task = this.getTask(id);
+      if (
+        !task ||
+        task.workId ||
+        task.status !== 'failed' ||
+        !task.retryableModelFailure ||
+        task.kind !== 'chat' ||
+        task.parentTaskId ||
+        task.contextWorkId ||
+        task.contextHold ||
+        task.stopContext ||
+        task.archivedAt ||
+        task.modelRecovery !== 'waiting'
+      ) {
+        this.standaloneRetries.delete(id);
+        continue;
+      }
+      const attempts = task.automaticRetryAttempts ?? 0;
+      const delay = RETRY_DELAYS_MS[attempts];
+      const room = this.getRoom(task.roomId);
+      if (
+        !room ||
+        room.deletion ||
+        room.archived ||
+        room.paused ||
+        delay === undefined ||
+        Date.parse(task.updatedAt) + delay > Date.now()
+      )
+        continue;
+      const hold = () => {
+        this.standaloneRetries.delete(id);
+        this.notifyModelFailure(this.store.patch<Task>('tasks', id, { modelRecovery: 'review' }));
+      };
+      // A newer conversation can supersede this request. Never silently revive it.
+      if (
+        !this.canRetryModel(id) ||
+        this.store
+          .list<Task>('tasks')
+          .some(
+            (t) =>
+              t.id !== id &&
+              t.roomId === task.roomId &&
+              t.botId === task.botId &&
+              t.kind !== 'learning' &&
+              (t.createdAt >= task.createdAt || ACTIVE.has(t.status)),
+          )
+      ) {
+        hold();
+        continue;
+      }
+      let resumed: Task;
+      try {
+        resumed = this.requeueTask(task, attempts + 1);
+      } catch (error) {
+        const code = (error as { statusCode?: number }).statusCode;
+        if (code === 429) continue;
+        if (code === 400 || code === 404 || code === 409) {
+          hold();
+          continue;
+        }
+        throw error;
+      }
+      this.standaloneRetries.delete(id);
+      this.recordRetry(resumed);
+      this.taskHistoryDirty = true;
+      this.changed();
+      this.startPersisted(resumed);
+    }
+  }
+
+  private recordRetry(task: Task): void {
+    const extra = task.correctedEmptyReply ? 1 : 0;
+    this.addActivity({
+      roomId: task.roomId,
+      botId: task.botId,
+      taskId: task.id,
+      kind: 'status',
+      title: 'Task queued for automatic retry',
+      detail: `Automatic retry ${(task.automaticRetryAttempts ?? 0) + extra} of ${2 + extra}. Continuing the same task with its saved conversation and operation records.`,
+      status: 'success',
+    });
+  }
+
   private retryBlockedWork(): void {
     const works = this.store.list<WorkItem>('workItems');
     for (const { work, tasks } of dueWorkTaskRetries(this.store, works, Date.now())) {
@@ -1160,15 +1343,7 @@ export class Controller implements RuntimeHost {
           this.contextHeldTasks.add(task.id);
           continue;
         }
-        this.addActivity({
-          roomId: task.roomId,
-          botId: task.botId,
-          taskId: task.id,
-          kind: 'status',
-          title: 'Task queued for automatic retry',
-          detail: `Automatic retry ${task.automaticRetryAttempts} of 2. Continuing the same task with its saved conversation and operation records.`,
-          status: 'success',
-        });
+        this.recordRetry(task);
         this.startPersisted(task);
       }
       this.changed();

@@ -160,10 +160,30 @@ export async function writeWorkspaceFile(
 ): Promise<string> {
   if (Buffer.byteLength(content, 'utf8') > 1_000_000)
     throw new Error('Write exceeds the 1 MB file limit.');
+  return publishWorkspaceFile(rootInput, name, content, options.createOnly ?? false);
+}
+
+export async function saveWorkspaceDownload(
+  root: string,
+  name: string,
+  body: AsyncIterable<Buffer>,
+  check: () => void,
+) {
+  return publishWorkspaceFile(root, name, body, true, check);
+}
+
+async function publishWorkspaceFile(
+  rootInput: string,
+  name: string,
+  content: string | AsyncIterable<Buffer>,
+  createOnly: boolean,
+  check?: () => void,
+) {
   const { root, target } = await workspacePath(rootInput, name, true);
   if (root === target) throw new Error('A file name is required.');
   const parent = await realpath(path.dirname(target));
   if (!inside(root, parent)) throw new Error('The parent directory left the workspace.');
+  let bytes = 0;
   const temporary = path.join(parent, `.loom-write-${randomUUID()}.tmp`);
   try {
     const handle = await open(
@@ -172,7 +192,15 @@ export async function writeWorkspaceFile(
       0o600,
     );
     try {
-      await handle.writeFile(content, 'utf8');
+      if (typeof content === 'string') {
+        await handle.writeFile(content, 'utf8');
+        bytes = Buffer.byteLength(content, 'utf8');
+      } else {
+        for await (const chunk of content) {
+          await handle.writeFile(chunk);
+          bytes += chunk.length;
+        }
+      }
       await handle.sync();
     } finally {
       await handle.close();
@@ -182,10 +210,11 @@ export async function writeWorkspaceFile(
       throw new Error('The parent directory changed during writing.');
     // Hard-linking the completed temporary file is atomic and fails if the target
     // appeared after policy evaluation. Smart approval must never become overwrite approval.
-    if (options.createOnly) await link(temporary, target);
+    check?.();
+    if (createOnly) await link(temporary, target);
     else await rename(temporary, target);
   } finally {
     await unlink(temporary).catch(() => {});
   }
-  return `Wrote ${Buffer.byteLength(content, 'utf8')} bytes to ${path.relative(root, target)}.`;
+  return `Wrote ${bytes} bytes to ${path.relative(root, target)}.`;
 }

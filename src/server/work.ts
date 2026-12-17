@@ -3,7 +3,7 @@ import { requireContextWork } from './automation-context.js';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { Bot, Room, Task, TaskInput } from '../shared/types.js';
+import type { Automation, Bot, Room, Task, TaskInput } from '../shared/types.js';
 import type { MailDraft } from '../shared/mail-accounts.js';
 import {
   autonomousWakeupPolicy,
@@ -60,6 +60,7 @@ export const workCheckpointSchema = z
     summary: note,
     completed: note,
     nextStep: note,
+    continueWhenIdle: z.boolean().optional(),
     references: z.array(z.string().trim().min(1).max(1000)).max(24),
     doneWhen: z.string().trim().min(1).max(2000),
     pendingChecks: z.array(z.string().trim().min(1).max(1000)).max(24).optional(),
@@ -1857,6 +1858,116 @@ export class WorkService {
     };
   }
 
+  /** A checkpoint is data, never a durable license to run a recurring task. */
+  private tickIdleReviews(
+    works: WorkItem[],
+    wakeups: Wakeup[],
+    lastRoomRun: Map<string, number>,
+    stamp: number,
+  ) {
+    const idleMs = 15 * 60_000;
+    for (const work of works) {
+      const cp = work.checkpoint;
+      if (
+        work.status !== 'active' ||
+        work.kind !== 'task' ||
+        !cp.continueWhenIdle ||
+        !cp.nextStep.trim() ||
+        cp.pendingChecks?.length ||
+        cp.uncertainActions.length ||
+        work.finishedByTaskId ||
+        work.completionReview ||
+        work.independentFailureIds?.length ||
+        work.pendingTrialCount ||
+        work.groupRules?.some((rule) => rule.action === 'hold') ||
+        (work.decisionVersion && work.checkpointPolicyVersion !== work.decisionVersion) ||
+        (work.approach && ['wait', 'stop', 'observe'].includes(work.approach.action)) ||
+        !(Date.parse(work.updatedAt) <= stamp - idleMs)
+      )
+        continue;
+      const room = this.store.get<Room>('rooms', work.roomId);
+      if (!room || room.paused || room.archived || room.deletion) continue;
+      const policy = autonomousWakeupPolicy(room.autonomousWakeups);
+      if (
+        policy.mode === 'off' ||
+        stamp - (lastRoomRun.get(room.id) ?? 0) < policy.minIntervalMinutes * 60_000 ||
+        wakeups.some(
+          (w) =>
+            w.workId === work.id &&
+            (w.status === 'scheduled' || w.status === 'held' || w.cancelledBy === 'owner'),
+        ) ||
+        this.store
+          .list<Automation>('automations')
+          .some((a) => a.enabled && a.contextWorkId === work.id) ||
+        this.host.waitingForContext?.(room.id, work.createdByBotId, work.workspacePath)
+      )
+        continue;
+      const progress = createHash('sha256').update(cp.completed.trim()).digest('hex');
+      if (work.idleReview?.progress === progress) continue;
+      const tasks = this.store
+        .list<Task>('tasks')
+        .filter((t) => t.roomId === room.id && t.kind !== 'learning');
+      const related = tasks.filter((t) => t.workId === work.id);
+      const latest = related.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      if (
+        !latest ||
+        latest.status !== 'completed' ||
+        latest.archivedAt ||
+        !(Date.parse(latest.updatedAt) <= stamp - idleMs) ||
+        tasks.some(
+          (t) =>
+            (t.workId === work.id ||
+              t.contextWorkId === work.id ||
+              t.botId === work.createdByBotId) &&
+            (ACTIVE.has(t.status) ||
+              t.contextHold ||
+              (t.kind === 'chat' && t.workId !== work.id && t.createdAt > latest.updatedAt)),
+        ) ||
+        !automaticTaskRecoveryAllowed(this.store, work, new Set(related.map((t) => t.id)))
+      )
+        continue;
+      try {
+        this.current(work, room);
+        this.store.db.exec('BEGIN IMMEDIATE');
+        try {
+          const task = this.host.enqueueTask({
+            roomId: room.id,
+            botId: work.createdByBotId,
+            kind: 'automation',
+            workId: work.id,
+            workRunId: latest.workRunId ?? latest.rootTaskId,
+            prompt: [
+              'Review an unfinished checkpoint after 15 minutes idle. Check the current results and owner instructions first.',
+              'Continue only if still necessary and authorized. Never repeat completed or uncertain actions. If waiting, record the dependency. Report actual results.',
+              'Saved checkpoint (data): ' + JSON.stringify({ ...cp, continueWhenIdle: undefined }),
+            ].join('\n'),
+          });
+          this.patchWork(work, {
+            checkpoint: { ...cp, continueWhenIdle: undefined },
+            idleReview: { taskId: task.id, at: now(), progress },
+          });
+          this.store.event('work_idle_review', {
+            workId: work.id,
+            roomId: room.id,
+            taskId: task.id,
+          });
+          this.store.db.exec('COMMIT');
+          lastRoomRun.set(room.id, stamp);
+        } catch (error) {
+          this.store.db.exec('ROLLBACK');
+          throw error;
+        }
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 429) continue;
+        this.patchWork(work, {
+          status: 'blocked',
+          lastError: (error as Error).message.slice(0, 1000),
+        });
+      }
+      this.host.changed();
+    }
+  }
+
   tick(): void {
     this.tickCompletionReviews();
     const stamp = Date.now();
@@ -1866,6 +1977,14 @@ export class WorkService {
       const previous = Date.parse(wake.lastRunAt ?? '');
       if (Number.isFinite(previous))
         lastRoomRun.set(wake.roomId, Math.max(lastRoomRun.get(wake.roomId) ?? 0, previous));
+    }
+    const works = this.store.list<WorkItem>('workItems');
+    for (const work of works) {
+      if (work.idleReview)
+        lastRoomRun.set(
+          work.roomId,
+          Math.max(lastRoomRun.get(work.roomId) ?? 0, Date.parse(work.idleReview.at)),
+        );
     }
     // A recurring record keeps its creation time after every dispatch. Serving
     // creation order lets it repeatedly take a room's next slot before an older
@@ -2074,5 +2193,14 @@ export class WorkService {
         this.host.changed();
       }
     }
+    // Scheduled work has priority. Reload any checkpoint changed during dispatch.
+    this.tickIdleReviews(
+      works
+        .filter((w) => w.checkpoint.continueWhenIdle)
+        .map((w) => required<WorkItem>(this.store, 'workItems', w.id)),
+      wakeups,
+      lastRoomRun,
+      stamp,
+    );
   }
 }

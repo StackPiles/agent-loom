@@ -30,6 +30,7 @@ interface ModelPayload {
 interface ModelRequest {
   payload: ModelPayload;
   response: ServerResponse;
+  reasoningOnly(): void;
   partial(text: string): void;
   complete(text?: string): void;
   tool(name: string, args: Record<string, unknown>): void;
@@ -79,6 +80,10 @@ async function fixture(t: TestContext, maxOutputTokens = 131_072, contextWindow 
     requests.push({
       payload,
       response,
+      reasoningOnly() {
+        send({ role: 'assistant', reasoning_content: 'I checked the tool results.' });
+        finish('stop');
+      },
       partial(text) {
         send({ role: 'assistant', content: text });
       },
@@ -416,4 +421,65 @@ test('a large output ceiling near the context limit still admits a short task wi
   assert.equal(f.requests.length, 1);
   assert.equal(f.store.settings().model.contextWindow, 65_536);
   assert.equal(f.store.settings().model.maxOutputTokens, 64_000);
+});
+
+test('a reasoning-only stop after a tool continues in the same session once', async (t) => {
+  const f = await fixture(t);
+  const task = f.start();
+  (await f.request(task, 0)).tool('write_file', { path: 'first.txt', content: 'once' });
+  (await f.request(task, 1)).reasoningOnly();
+  const correction = await f.request(task, 2);
+  assert.match(
+    JSON.stringify(correction.payload.messages.at(-1)),
+    /without an answer or an action/,
+  );
+  assert.equal(f.current(task).modelRecovery, 'retrying');
+  correction.complete('Done');
+  const saved = await f.finished(task);
+  assert.equal(saved.output, 'Done');
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.modelRecovery, undefined);
+  assert.equal(await readFile(join(f.workspace, 'first.txt'), 'utf8'), 'once');
+  assert.equal(f.requests.length, 3);
+});
+
+test('repeated reasoning-only stops schedule bounded retries and notify on exhaustion', async (t) => {
+  const f = await fixture(t);
+  const task = f.start();
+  (await f.request(task, 0)).reasoningOnly();
+  (await f.request(task, 1)).reasoningOnly();
+  assert.equal((await f.finished(task)).modelRecovery, 'waiting');
+  for (const i of [2, 3]) {
+    f.store.patch<Task>('tasks', task.id, { updatedAt: new Date(0).toISOString() });
+    f.controller.tickWork();
+    (await f.request(task, i)).reasoningOnly();
+    assert.equal((await f.finished(task)).automaticRetryAttempts, i - 1);
+  }
+  assert.equal(f.current(task).modelRecovery, 'exhausted');
+  assert.equal(
+    f.controller.getSnapshot().notifications.filter((n) => n.taskId === task.id).length,
+    1,
+  );
+  f.controller.tickWork();
+  assert.equal(f.requests.length, 4);
+});
+
+test('unknown operation results prevent immediate and delayed retries', async (t) => {
+  const f = await fixture(t);
+  const task = f.start();
+  const reply = await f.request(task, 0);
+  f.controller.saveOperation({
+    key: 'unfinished',
+    toolName: 'run_command',
+    status: 'started',
+    taskId: task.id,
+    args: {},
+    updatedAt: new Date().toISOString(),
+  });
+  reply.reasoningOnly();
+  assert.equal((await f.finished(task)).modelRecovery, 'review');
+  f.store.patch<Task>('tasks', task.id, { updatedAt: new Date(0).toISOString() });
+  f.controller.tickWork();
+  assert.equal(f.current(task).status, 'failed');
+  assert.equal(f.requests.length, 1);
 });

@@ -314,6 +314,9 @@ export interface Task {
   stopContext?: TaskStopContext;
   /** Automatic recoveries already admitted for this task. */
   automaticRetryAttempts?: number;
+  /** One in-session correction per run, including its delayed recoveries. */
+  correctedEmptyReply?: true;
+  modelRecovery?: 'waiting' | 'retrying' | 'review' | 'exhausted';
   /** A failed model request had a recognized transient cause. */
   retryableModelFailure?: true;
   /** Parked with its saved conversation until that conversation fits again. */

@@ -543,3 +543,18 @@ test('queue reasons and disconnected state are not presented as active generatio
     /last received state/,
   );
 });
+
+test('model recovery distinguishes a retry from an operator hold and exhaustion', () => {
+  const data = fixture();
+  const task = data.tasks[0];
+  task.correctedEmptyReply = true;
+  task.modelRecovery = 'retrying';
+  assert.match(getTaskStatus(task, data, 'ja').label, /自動復旧中 \(1\/3\)/);
+  task.status = 'failed';
+  task.modelRecovery = 'waiting';
+  assert.match(getTaskStatus(task, data, 'en').label, /Waiting for automatic retry \(2\/3\)/);
+  task.modelRecovery = 'review';
+  assert.match(getTaskStatus(task, data, 'ja').label, /操作結果の確認/);
+  task.modelRecovery = 'exhausted';
+  assert.match(getTaskStatus(task, data, 'en').label, /exhausted/);
+});

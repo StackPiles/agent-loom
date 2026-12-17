@@ -70,7 +70,7 @@ export class TaskInputControl {
 
   private inputs(): TaskInput[] {
     const { host, task } = this.context;
-    return (host.getSnapshot().taskInputs ?? [])
+    return (host.getTaskInputs?.() ?? host.getSnapshot().taskInputs ?? [])
       .filter(
         (input) =>
           input.taskId === task.id &&

@@ -110,6 +110,8 @@ export interface RuntimeHost {
   listPendingApprovalTaskIds?(): string[];
   readConversationContext?(task: Task, limit: number, excludeTaskId?: string): RuntimeConversation;
   releaseContextHold?(taskId: string): void;
+  canRetryModel?(taskId: string): boolean;
+  getTaskInputs?(): NonNullable<Snapshot['taskInputs']>;
   /** Public service projection only; credentials remain behind readServiceCredentialForBot. */
   getServiceAccount?(id: string): ServiceAccount | undefined;
   getSecrets(): RuntimeSecrets;

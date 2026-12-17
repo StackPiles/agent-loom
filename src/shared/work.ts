@@ -28,6 +28,8 @@ export interface WorkCheckpoint {
   summary: string;
   completed: string;
   nextStep: string;
+  /** One idle review for an explicitly actionable, unscheduled next step. */
+  continueWhenIdle?: boolean;
   references: string[];
   doneWhen: string;
   /** Future checks and dependencies; these do not block scheduled continuation. */
@@ -106,6 +108,7 @@ export interface WorkItem {
   objectiveByOwner?: boolean;
   /** May be tracked even while autonomous scheduling is disabled. */
   unscheduledOrigin?: boolean;
+  idleReview?: { taskId: string; at: string; progress: string };
   trialCount?: number;
   pendingTrialCount?: number;
   /** A team method has no authority to change a policy, a calendar or bot permissions. */
