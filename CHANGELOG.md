@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.0 — 2026-12-17
+
+- Recover a reasoning-only model stop inside the current session. Eligible work and standalone chats can retry after one and three minutes. The task shows recovery progress and the inbox reports exhausted retries or operations needing review.
+- Request a one-time idle review for an actionable unfinished step on task work. The room's autonomous policy, held actions, pending checks and existing schedules take precedence.
+- Read a token-authenticated HTTPS service or save a new workspace file with `service_get`. Review the exact destination and download before sending a saved Bearer token. See [service access](SECURITY.md#email-and-service-accounts).
+
 ## 0.26.0 — 2026-12-15
 
 - Link an owner-managed automation to active work in the same room and workspace. Each run and handoff receives the current owner guidance and a summary of the shared objective and reviewed results. Existing rules stay unlinked until you choose a work item.

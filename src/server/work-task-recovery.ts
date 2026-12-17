@@ -56,7 +56,13 @@ export function transientFailure(task: Task): boolean {
 }
 
 function readyToRetry(task: Task, stamp: number, blockedBySibling = false): boolean {
-  if (task.archivedAt || task.kind === 'learning' || task.stopContext) return false;
+  if (
+    task.archivedAt ||
+    task.kind === 'learning' ||
+    task.stopContext ||
+    task.modelRecovery === 'exhausted'
+  )
+    return false;
   const heldByWork =
     blockedBySibling &&
     task.status === 'failed' &&

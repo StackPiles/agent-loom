@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { isIP } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
 import { throwIfAborted } from './gate.js';
 
 /** Public-address-only by default. Pinned DNS also closes the lookup/request gap. */
@@ -58,6 +58,35 @@ interface RequestOptions {
   validateRedirect?: (target: URL) => void;
 }
 
+/** Resolve once and force the socket to use exactly that checked address. */
+export async function pinnedLookup(
+  url: URL,
+  signal: AbortSignal,
+  allowPrivate = false,
+): Promise<LookupFunction> {
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = isIP(hostname)
+    ? [{ address: hostname, family: isIP(hostname) }]
+    : await abortable(lookup(hostname, { all: true, verbatim: true }), signal);
+  if (!addresses.length) throw new Error('The URL hostname did not resolve.');
+  if (!allowPrivate && addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new Error(
+      'This URL resolves to a local, private, reserved, or metadata address. Web fetch permits public addresses only.',
+    );
+  }
+  const pinned = addresses[0];
+  return (_hostname, options, callback) => {
+    if (typeof options === 'object' && options.all) {
+      (
+        callback as unknown as (
+          error: null,
+          records: Array<{ address: string; family: number }>,
+        ) => void
+      )(null, [pinned]);
+    } else callback(null, pinned.address, pinned.family);
+  };
+}
+
 export async function requestText(
   input: string,
   options: RequestOptions = {},
@@ -71,17 +100,7 @@ export async function requestText(
     if (!['http:', 'https:'].includes(url.protocol))
       throw new Error('Only HTTP and HTTPS URLs are supported.');
     if (url.username || url.password) throw new Error('Credentials in URLs are not allowed.');
-    const hostname = url.hostname.replace(/^\[|\]$/g, '');
-    const addresses = isIP(hostname)
-      ? [{ address: hostname, family: isIP(hostname) }]
-      : await abortable(lookup(hostname, { all: true, verbatim: true }), signal);
-    if (!addresses.length) throw new Error('The URL hostname did not resolve.');
-    if (!options.allowPrivate && addresses.some(({ address }) => !isPublicAddress(address))) {
-      throw new Error(
-        'This URL resolves to a local, private, reserved, or metadata address. Web fetch permits public addresses only.',
-      );
-    }
-    const pinned = addresses[0];
+    const resolveAddress = await pinnedLookup(url, signal, options.allowPrivate);
     const response = await new Promise<{
       status: number;
       location?: string;
@@ -99,17 +118,7 @@ export async function requestText(
             'accept-encoding': 'identity',
             ...options.headers,
           },
-          lookup: (_hostname, _options, callback) => {
-            // Node can request all records when its family auto-selection is enabled.
-            if (typeof _options === 'object' && _options.all) {
-              (
-                callback as unknown as (
-                  error: null,
-                  records: Array<{ address: string; family: number }>,
-                ) => void
-              )(null, [pinned]);
-            } else callback(null, pinned.address, pinned.family);
-          },
+          lookup: resolveAddress,
         },
         (response) => {
           const status = response.statusCode ?? 0;

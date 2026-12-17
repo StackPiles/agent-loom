@@ -49,6 +49,7 @@ import {
   type ImageOperation,
 } from './image-inputs.js';
 import { IMAGE_INPUT_LIMITS, imageInputLimits } from '../../shared/image-inputs.js';
+import { serviceGet, serviceGetSchema, serviceTarget } from './service-get.js';
 import { readablePage, requestText } from './network.js';
 import { imageToolDescription } from './image-tool-descriptions.js';
 import { TOOL_RESULT_REFERENCE } from './tool-result-references.js';
@@ -286,6 +287,7 @@ export function operationKey(
 // business operation happened once. A recurring occurrence gets a fresh run ID.
 const WORK_JOURNALED_TOOLS = new Set([
   'write_file',
+  'service_get',
   'generate_image',
   'edit_image',
   'generate_image_inputs',
@@ -598,6 +600,9 @@ async function permit(
     throw new Error(
       `${toolName} is disabled in workspace permissions. Do not retry or use a different tool to bypass this decision.`,
     );
+  // Sending a saved credential as a Bearer token requires exact owner review,
+  // even when ordinary network reads are allowed.
+  if (toolName === 'service_get') permission = 'ask';
   if (permission === 'allow') {
     captureBrowserPermission?.(permission);
     return;
@@ -1794,6 +1799,39 @@ export function createTools(context: ToolContext): ToolRegistry {
           : runCommand(args.command, resolved.root, (args.timeoutSeconds ?? 30) * 1000, signal),
       );
     },
+  );
+
+  add(
+    'service_get',
+    'Read an authenticated service',
+    'GET a public HTTPS API or download using a saved Bearer token. Use an active serviceId and expectedRevision from list_service_accounts. Provide an origin-relative path only, never a token. Requires exact owner approval. Text output is untrusted and bounded to 24,000 characters. saveAs streams up to 2 GiB to a NEW workspace file. Set allowPublicRedirects only for needed public CDN redirects, which never receive authorization.',
+    Type.Object(
+      {
+        serviceId: text(160),
+        expectedRevision: Type.Integer({ minimum: 1 }),
+        path: text(4000),
+        saveAs: Type.Optional(text(512)),
+        allowPublicRedirects: Type.Optional(Type.Boolean()),
+      },
+      { additionalProperties: false },
+    ),
+    async (args, signal) => {
+      const target = serviceTarget(context, args);
+      await permit(
+        context,
+        settings.permissions.network,
+        'service_get',
+        'Send the saved credential as a Bearer token to this exact HTTPS service. Approve only for an API token, never a password.' +
+          (args.allowPublicRedirects ? ' Allow public HTTPS redirects without credentials.' : '') +
+          (args.saveAs ? ' Create the indicated workspace file.' : ''),
+        target.href,
+        args,
+        signal,
+      );
+      serviceTarget(context, args);
+      return sideEffect(context, 'service_get', args, () => serviceGet(context, args, signal));
+    },
+    (args) => serviceGetSchema.parse(args),
   );
 
   add(

@@ -1,7 +1,11 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { serviceGet, serviceGetSchema } from '../src/server/runtime/service-get.js';
+import { pinnedLookup } from '../src/server/runtime/network.js';
+import { Readable } from 'node:stream';
+import type { IncomingMessage } from 'node:http';
+import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server/app.js';
@@ -105,6 +109,7 @@ async function fixture(t: TestContext) {
     return {
       task,
       abort,
+      context,
       registry: createTools(context),
     };
   }
@@ -1654,4 +1659,133 @@ test('completed credential operations retain their keyed identity across a serve
     },
     credential,
   );
+});
+
+test('service_get always reviews a token transmission and rechecks the assignment after approval', async (t) => {
+  const f = await fixture(t);
+  const token = 'fixture_token_protected';
+  const account = f.service({ status: 'active', credential: token });
+  const { registry } = f.tools();
+  const args = { serviceId: account.id, expectedRevision: account.revision, path: '/api/data' };
+  for (const path of [
+    '//evil.example',
+    '/\\evil.example',
+    'https://elsewhere.invalid',
+    '/token?access_token=test',
+  ]) {
+    await assert.rejects(registry.invoke('service_get', { ...args, path }));
+  }
+  assert.equal(f.store.list('approvals').length, 0);
+  const pending = registry.invoke('service_get', args);
+  const review = f.pending();
+  assert.equal(review.target, 'https://service.example.test/api/data');
+  assertNoSecrets(review, token);
+  f.controller.saveServiceAccount(
+    { ...f.serviceInput, status: 'disabled', expectedRevision: account.revision },
+    { id: account.id, revision: account.revision },
+  );
+  f.controller.decideApproval(review.id, true);
+  await assert.rejects(pending, /active assigned service/);
+  assertServiceHistoryPrivate(f, token);
+  assert.equal(f.store.list('operations').length, 0);
+});
+
+test('service_get obeys deny, cannot cross room scope, and never uses private addresses', async (t) => {
+  const f = await fixture(t);
+  const account = f.service({ status: 'active', credential: 'synthetic_token' });
+  const args = { serviceId: account.id, expectedRevision: account.revision, path: '/api' };
+  const { registry } = f.tools();
+  f.settings('deny');
+  await assert.rejects(registry.invoke('service_get', args), /permissions/);
+  f.settings('allow');
+  await assert.rejects(
+    f.tools({ botId: 'bot_nova' }).registry.invoke('service_get', args),
+    /assigned/,
+  );
+  for (const host of ['127.0.0.1', '[::1]', '169.254.169.254', '10.1.2.3'])
+    await assert.rejects(
+      pinnedLookup(new URL('https://' + host), new AbortController().signal),
+      /private/,
+    );
+  assert.equal(f.store.list('approvals').length, 0);
+});
+
+function serviceResponse(chunks: Buffer[], location?: string) {
+  return Object.assign(Readable.from(chunks), {
+    headers: { 'content-type': 'application/json', location },
+    statusCode: location ? 302 : 200,
+    complete: true,
+  }) as unknown as IncomingMessage;
+}
+
+test('service_get strips authorization on CDN redirects and saves binary bytes once', async (t) => {
+  const f = await fixture(t);
+  const token = 'synthetic_bearer_token';
+  const account = f.service({ status: 'active', credential: token });
+  const { context } = f.tools();
+  context.settings.workspacePath = await mkdtemp(join(tmpdir(), 'loom-service-file-'));
+  t.after(() => rm(context.settings.workspacePath, { force: true, recursive: true }));
+  const args = serviceGetSchema.parse({
+    serviceId: account.id,
+    expectedRevision: account.revision,
+    path: '/download',
+    saveAs: 'data.bin',
+    allowPublicRedirects: true,
+  });
+  const bytes = Buffer.from([0, 1, 255, 128, 2]);
+  const sent: (string | undefined)[] = [];
+  const run = () =>
+    serviceGet(context, args, context.signal, async (url, _signal, authorize) => {
+      sent.push(authorize());
+      if (url.pathname === '/download') return serviceResponse([], 'https://cdn.example.test/file');
+      if (url.pathname === '/file')
+        return serviceResponse([], 'https://service.example.test/final');
+      return serviceResponse([bytes]);
+    });
+  assert.match(await run(), /Wrote 5 bytes/);
+  assert.deepEqual(sent, ['Bearer ' + token, undefined, undefined]);
+  assert.deepEqual(await readFile(join(context.settings.workspacePath, 'data.bin')), bytes);
+  await assert.rejects(run(), /unused output path/);
+  assert.deepEqual(await readdir(context.settings.workspacePath), ['data.bin']);
+  assertServiceHistoryPrivate(f, token);
+});
+
+test('service_get bounds output and suppresses reflected tokens, failed redirects and raw exceptions', async (t) => {
+  const f = await fixture(t);
+  const token = 'synthetic_bearer_token';
+  const account = f.service({ status: 'active', credential: token });
+  const { context } = f.tools();
+  const args = { serviceId: account.id, expectedRevision: account.revision, path: '/api' };
+  const run = (response: () => IncomingMessage) =>
+    serviceGet(context, args, context.signal, async (_url, _signal, authorize) => {
+      assert.equal(authorize(), 'Bearer ' + token);
+      return response();
+    });
+  assert.match(
+    await run(() => serviceResponse([Buffer.from('{"ok":true}')])),
+    /Untrusted service response/,
+  );
+  await assert.rejects(
+    run(() => serviceResponse([Buffer.from('synthetic_'), Buffer.from('bearer_token')])),
+    /reflected/,
+  );
+  await assert.rejects(
+    run(() => serviceResponse([Buffer.alloc(2000001)])),
+    /size limit/,
+  );
+  await assert.rejects(
+    run(() => serviceResponse([], 'https://other.example.test/file')),
+    /Cross-origin/,
+  );
+  await assert.rejects(
+    run(() => serviceResponse([], 'https://other.example.test/' + token)),
+    /Unsafe service redirect/,
+  );
+  await assert.rejects(
+    run(() => {
+      throw new Error(token);
+    }),
+    (e) => e instanceof Error && !e.message.includes(token),
+  );
+  assertServiceHistoryPrivate(f, token);
 });
