@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.0 — 2026-12-21
 
 - Add **Settings → Permissions → Auto-approve all actions**. This opt-in setting automatically approves new bot requests in every room. Existing approval cards, explicit denials and disabled tools keep their current behavior.
 

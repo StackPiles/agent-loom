@@ -1,6 +1,6 @@
 {
   "name": "@stackpiles/agent-loom",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "loomUpdateProtocol": 1,
   "private": true,
   "type": "module",
