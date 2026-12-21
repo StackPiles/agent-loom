@@ -585,6 +585,7 @@ function validateSettings(value: Record<string, unknown>, platform: string) {
       )) ||
     typeof value.demoMode !== 'boolean' ||
     typeof value.autoLearn !== 'boolean' ||
+    (value.autoApproveAll !== undefined && typeof value.autoApproveAll !== 'boolean') ||
     (value.maxHandoffs !== null && !integerBetween(value.maxHandoffs, 0, MAX_HANDOFF_LIMIT)) ||
     !isRecord(permissions) ||
     !['shell', 'fileWrite', 'network'].every((key) =>

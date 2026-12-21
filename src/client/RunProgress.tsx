@@ -572,6 +572,7 @@ export function activityTitle(activity: Activity, locale: Locale) {
   if (imageActions[activity.title]) return imageActions[activity.title][locale === 'ja' ? 0 : 1];
   if (activity.kind === 'approval' && activity.approvalRule) {
     const rules: Record<string, [string, string]> = {
+      auto_approve_all: ['すべての操作を自動承認', 'Auto-approve all actions'],
       new_workspace_document: ['新規ドキュメントの作成', 'Create a new document'],
       public_web_read: ['公開ページの取得', 'Read a public page'],
       configured_web_search: ['設定済みのWeb検索', 'Use configured web search'],

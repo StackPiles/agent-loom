@@ -289,6 +289,7 @@ export class Store {
       ...settings.model,
       imageInput: modelImageInputEnabled(settings),
     };
+    settings.autoApproveAll = settings.autoApproveAll === true;
     settings.inference = { ...DEFAULT_INFERENCE_SETTINGS, ...settings.inference };
     settings.images = { ...DEFAULT_IMAGE_SETTINGS, ...settings.images };
     settings.browser = { ...DEFAULT_BROWSER_SETTINGS, ...settings.browser };

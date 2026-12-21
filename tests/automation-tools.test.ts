@@ -1,12 +1,12 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server/app.js';
 import { createTools, operationKey } from '../src/server/runtime/tools.js';
 import { automationRevision, type AutomationInput } from '../src/server/automations.js';
-import type { Approval, Automation, Bot, Room, Task } from '../src/shared/types.js';
+import type { Activity, Approval, Automation, Bot, Room, Task } from '../src/shared/types.js';
 
 async function fixture(t: TestContext) {
   const dataDir = await mkdtemp(join(tmpdir(), 'loom-automation-tools-'));
@@ -86,6 +86,55 @@ const createRule = {
   intervalMinutes: 30,
   botHandle: '@nova',
 };
+
+test('auto-approve all applies live to new reviews without deciding pending cards or changing policies', async (t) => {
+  const f = await fixture(t);
+  const first = f.tools();
+  const second = f.tools();
+  const pending = first.registry.invoke('manage_automation', createRule);
+  const card = f.pending();
+  const update = async (patch: Record<string, unknown>, status = 200) => {
+    const response = await f.app.inject({ method: 'PUT', url: '/api/settings', payload: patch });
+    assert.equal(response.statusCode, status, response.body);
+  };
+  assert.equal(f.store.settings().autoApproveAll, false);
+  await update({ autoApproveAll: 'true' }, 400);
+  assert.equal(f.store.settings().autoApproveAll, false);
+  await update({ autoApproveAll: true, permissions: { fileWrite: 'ask', shell: 'deny' } });
+  assert.equal(f.pending().id, card.id);
+  f.controller.decideApproval(card.id, false);
+  await assert.rejects(pending, /denied/);
+  t.mock.method(f.controller, 'requestApproval', async () => {
+    throw new Error('unexpected manual review');
+  });
+  await second.registry.invoke('manage_automation', createRule);
+  assert.equal(f.store.list('automations').length, 1);
+  const write = (content: string) =>
+    second.registry.invoke('write_file', { path: 'test.md', content });
+  await write('first');
+  await update({ permissions: { fileWrite: 'auto' } });
+  await write('replacement');
+  assert.equal(
+    await readFile(join(f.store.settings().workspacePath, 'test.md'), 'utf8'),
+    'replacement',
+  );
+  await assert.rejects(second.registry.invoke('run_command', { command: 'pwd' }), /disabled/);
+  assert.equal(f.store.list('approvals').length, 1);
+  const approvals = f.store
+    .list<Activity>('activities')
+    .filter((a) => a.approvalRule === 'auto_approve_all');
+  assert.deepEqual(approvals.map((a) => a.detail?.split('\n')[0]).sort(), [
+    'manage_automation',
+    'write_file',
+    'write_file',
+  ]);
+  t.mock.restoreAll();
+  await update({ autoApproveAll: false });
+  assert.equal(f.store.settings().permissions.fileWrite, 'auto');
+  const next = second.registry.invoke('manage_automation', { ...createRule, name: 'Another' });
+  f.controller.decideApproval(f.pending().id, false);
+  await assert.rejects(next, /denied/);
+});
 
 test('chat automation creation requires concrete approval even with Allow and journals replay', async (t) => {
   const f = await fixture(t);

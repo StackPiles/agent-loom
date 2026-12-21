@@ -155,6 +155,8 @@ The context is rebuilt for each task or resume, including an explicit empty stat
 
 The account policy controls sending, while the global network permission controls remote access. The following table describes **bot tool calls**; a human submitting the account composer already reviews the exact draft in that flow.
 
+With **Auto-approve all actions** on, bots can send without review wherever this table calls for approval. Denials still block sending. The switch does not change manual Compose or Reply.
+
 | Account send policy | Network Allow or Smart auto-approve                    | Network Ask          | Network Deny |
 | ------------------- | ------------------------------------------------------ | -------------------- | ------------ |
 | Ask                 | Exact owner approval                                   | Exact owner approval | Blocked      |
@@ -187,7 +189,7 @@ Create an **Incoming email** automation, choose the destination room and bot, se
 
 > Read new messages from the project service. Notify me in this room when an approval or a reply is required. Prepare replies as drafts for my review.
 
-A direct chat request can also use `list_automations` and `manage_automation` to propose the rule. Those tools require exact owner approval and are unavailable to scheduled, learning and bot-handoff tasks. The account must already exist and be assigned to the selected bot. The persisted trigger kind remains `imap` for compatibility, including AgentMail and Resend rules; `mailAccountId` selects the provider-neutral connection.
+A direct chat request can also use `list_automations` and `manage_automation` to propose the rule. Changes require approval unless workspace auto-approval is on. These tools remain unavailable to scheduled, learning and bot-handoff tasks. The account must already exist and be assigned to the selected bot. The persisted trigger kind remains `imap` for compatibility, including AgentMail and Resend rules; `mailAccountId` selects the provider-neutral connection.
 
 ### Timing and buffering
 

@@ -603,6 +603,29 @@ fullBehaviorTest('a rejected sampling extension is not retried under a different
   assert.equal(f.store.list<OperationRecord>('operations')[0].status, 'failed');
 });
 
+test('auto-approve all grants image review and preserves network denial', async (t) => {
+  let requests = 0;
+  const base = await server(t, (_req, res) => {
+    requests++;
+    res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
+  });
+  const f = await fixture(t, base);
+  const run = f.make();
+  t.mock.method(f.controller, 'requestApproval', async () => false);
+  for (const network of ['ask', 'deny'] as const) {
+    f.store.put('settings', {
+      ...f.store.settings(),
+      id: 'main',
+      autoApproveAll: true,
+      permissions: { shell: 'deny', fileWrite: 'deny', network },
+    });
+    const result = run.tools.invoke('generate_image', { prompt: 'Fixture under ' + network });
+    if (network === 'ask') await result;
+    else await assert.rejects(result, /disabled/);
+  }
+  assert.equal(requests, 1);
+});
+
 test('automatic network policy asks for exact image prompt and model; denial makes no request', async (t) => {
   let requests = 0;
   const base = await server(t, (_req, res) => {

@@ -148,6 +148,12 @@ Use a local Node installation with stable Google Chrome installed on the same de
 
 ## Configure permissions
 
+**Settings → Permissions → Auto-approve all actions** is off by default. Turn it on and save to automatically grant every new bot approval request across rooms, including background tasks. This covers Ask, operations that Smart auto-approve would send for review, email accounts set to review each send, authenticated service requests and ordinary automation changes. Each decision appears in Activity. [Review the risks](../SECURITY.md#tool-execution-and-external-input) before enabling it.
+
+The switch preserves individual policies. Deny, disabled features, account assignments and room restrictions still apply. Existing cards remain pending. Turning the switch off restores manual review for subsequent requests. Unattended polling has no approval card and still needs Network Allow or Smart auto-approve.
+
+The modes below describe behavior with the switch off.
+
 Shell commands, file writes, and network access each have four modes:
 
 | Mode               | Behavior                                                                                                                                     |
@@ -167,7 +173,7 @@ Automatic web reads check redirect targets too. A redirect outside these rules s
 
 Create an automation, choose its destination room and bot, and write the instruction it should carry out. Trigger types are scheduled wake-ups (once, daily or selected weekdays), intervals, URL changes, incoming webhooks, and incoming mail. Mail rules can use an existing IMAP/SMTP, AgentMail or Resend Inboxes connection from **Mail & services**. **Run now** dispatches immediately; for a one-time wake-up it consumes that reservation. [MAIL.md](MAIL.md) covers connecting accounts and keeping the mail host separate from Loom.
 
-Alternatively, ask an enabled bot directly in its room to create a rule, for example: “Check https://example.com/releases every 30 minutes and notify me if an action is needed.” Interval, URL-watch, webhook and incoming-mail creation, plus changes to existing ordinary rules, require approval of the exact configuration even when unrelated tool permissions are Allow. Those rules are saved only after approval and do not run immediately. Their configuration tools are unavailable to scheduled tasks, learning runs and bot-to-bot handoffs. Pausing an ordinary rule does not cancel work it has already queued.
+Alternatively, ask an enabled bot directly in its room to create a rule, for example: “Check https://example.com/releases every 30 minutes and notify me if an action is needed.” Interval, URL-watch, webhook and incoming-mail creation, plus changes to existing ordinary rules, require approval of the exact configuration. Workspace auto-approval can grant this approval even for background rules created from a direct chat. Those rules are saved only after approval and do not run immediately. Their configuration tools are unavailable to scheduled tasks, learning runs and bot-to-bot handoffs. Pausing an ordinary rule does not cancel work it has already queued.
 
 For new calendar reservations, enable **Autonomous wake-ups** in the room editor and state an explicit IANA time zone, such as “Every weekday at 09:00 Asia/Tokyo, review the pending work.” The bot saves the reservation under **Automations → Autonomous work** without a separate approval, subject to the room's scope and limits. Its creation, later changes and cancellation use the work tools; scheduled and delegated tasks can use them under the same policy. Existing ordinary records remain owner-managed. Arbitrary cron expressions are not supported. See [wake-up setup and controls](SCHEDULES.md).
 

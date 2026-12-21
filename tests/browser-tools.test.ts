@@ -528,6 +528,20 @@ fullBehaviorTest('new opens require Auto approval even when prepared arguments m
   }
 });
 
+fullBehaviorTest('auto-approve all admits Chrome actions under both Ask and Auto', async (t) => {
+  const f = await fixture(t, { browser: { permission: 'ask' } });
+  await f.fake.connect();
+  const run = f.make();
+  f.store.put('settings', { ...f.store.settings(), id: 'main', autoApproveAll: true });
+  t.mock.method(f.controller, 'requestApproval', async () => false);
+  await run.tools.invoke('browser_use', { ...click });
+  assert.deepEqual(f.fake.executed, [click]);
+  assert.equal((await f.patch({ permission: 'auto' })).statusCode, 200);
+  await browserCall(run.tools, 'auto-approved-open', openCatalog);
+  assert.equal(f.fake.executed.length, 2);
+  assert.equal(f.store.list('approvals').length, 0);
+});
+
 fullBehaviorTest('changing Auto to Ask during admission preserves the new open call approval scope', async (t) => {
   const f = await fixture(t, { browser: { permission: 'allow' } });
   await f.fake.connect();

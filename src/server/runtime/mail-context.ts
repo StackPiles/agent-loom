@@ -16,10 +16,16 @@ function configured(account: MailAccount, direction: 'read' | 'send'): boolean {
     : Boolean(account.api?.apiKeyConfigured);
 }
 
-function access(account: MailAccount, network: Permission, direction: 'read' | 'send'): Access {
+function access(
+  account: MailAccount,
+  network: Permission,
+  direction: 'read' | 'send',
+  autoApproveAll = false,
+): Access {
   if (network === 'deny' || (direction === 'send' && account.sendPolicy === 'deny'))
     return 'denied';
   if (!configured(account, direction)) return 'not_configured';
+  if (autoApproveAll) return 'allowed';
   return network === 'ask' || (direction === 'send' && account.sendPolicy === 'ask')
     ? 'approval_required'
     : 'allowed';
@@ -93,8 +99,8 @@ export function mailContext(context: ToolContext): string {
       name: displayName(account.name),
       address: account.address,
       provider: account.provider,
-      read: access(account, network, 'read'),
-      send: access(account, network, 'send'),
+      read: access(account, network, 'read', snapshot.settings.autoApproveAll),
+      send: access(account, network, 'send', snapshot.settings.autoApproveAll),
       incomingInThisRoom: incoming(account, rules, network),
     }));
   const details = {

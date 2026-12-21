@@ -419,7 +419,17 @@ export function MailAccountEditor({
               )}
             </p>
           </section>
-          <Field label={t('メール送信の権限', 'Sending permission')}>
+          <Field
+            label={t('メール送信の権限', 'Sending permission')}
+            hint={
+              data.settings.autoApproveAll && value.sendPolicy === 'ask'
+                ? t(
+                    '全ルームの自動承認がオンのため、ボットの送信は自動承認されます。',
+                    'Workspace auto-approval is on. Bot sends will be approved automatically.',
+                  )
+                : undefined
+            }
+          >
             <select
               value={value.sendPolicy}
               onChange={(event) =>
