@@ -321,6 +321,26 @@ test('revocation, changed drafts, owner denial and cancellation prevent submissi
   assert.equal(f.calls.sends, 0);
 });
 
+test('auto-approve all covers assigned Ask sends while both denial policies stay effective', async (t) => {
+  const f = await fixture(t);
+  f.settings('ask');
+  const { registry } = f.tools();
+  f.store.put('settings', { ...f.store.settings(), id: 'main', autoApproveAll: true });
+  t.mock.method(f.controller, 'requestApproval', async () => false);
+  const send = () => registry.invoke('send_mail', { draftId: f.draft().id, expectedRevision: 1 });
+  assert.equal(JSON.parse(await send()).status, 'sent');
+  const decision = f.store
+    .list<Activity>('activities')
+    .find((a) => a.approvalRule === 'auto_approve_all');
+  assert.match(decision?.detail || '', /send_mail/);
+  f.settings('deny');
+  await assert.rejects(send(), /denied/);
+  f.settings('allow');
+  f.store.patch<MailAccount>('mailAccounts', f.account.id, { sendPolicy: 'deny' });
+  await assert.rejects(send(), /denied/);
+  assert.equal(f.calls.sends, 1);
+});
+
 test('account policy and global network policy both gate sends; allow is explicit and audited', async (t) => {
   const f = await fixture(t);
   f.store.patch<MailAccount>('mailAccounts', f.account.id, { sendPolicy: 'allow' });
@@ -1661,7 +1681,30 @@ test('completed credential operations retain their keyed identity across a serve
   );
 });
 
-test('service_get always reviews a token transmission and rechecks the assignment after approval', async (t) => {
+test('auto-approve all grants service_get review but still rechecks access before sending', async (t) => {
+  const f = await fixture(t);
+  const token = 'synthetic_bearer_token';
+  const account = f.service({ status: 'active', credential: token });
+  f.store.put('settings', { ...f.store.settings(), id: 'main', autoApproveAll: true });
+  const { registry } = f.tools();
+  t.mock.method(f.controller, 'requestApproval', async () => false);
+  const record = f.controller.addActivity.bind(f.controller);
+  t.mock.method(f.controller, 'addActivity', (input: Parameters<typeof record>[0]) => {
+    if (input.approvalRule === 'auto_approve_all') {
+      f.controller.saveServiceAccount(
+        { ...f.serviceInput, status: 'disabled', expectedRevision: account.revision },
+        { id: account.id, revision: account.revision },
+      );
+    }
+    return record(input);
+  });
+  const args = { serviceId: account.id, expectedRevision: account.revision, path: '/api' };
+  await assert.rejects(registry.invoke('service_get', args), /active assigned service/);
+  assert.equal(f.store.list('operations').length, 0);
+  assertServiceHistoryPrivate(f, token);
+});
+
+test('service_get by default reviews a token transmission and rechecks the assignment after approval', async (t) => {
   const f = await fixture(t);
   const token = 'fixture_token_protected';
   const account = f.service({ status: 'active', credential: token });

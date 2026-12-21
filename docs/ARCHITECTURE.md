@@ -251,6 +251,8 @@ Viewport screenshots share the existing bounded raster validation and authentica
 
 ## Approval and I/O boundaries
 
+The runtime sends bot reviews through `requestToolApproval` after tool-specific checks. When the live `autoApproveAll` setting is true, it logs a decision in Activity without entering the waiting state. Existing Smart decisions keep their original constraints, including create-only writes and bounded inspections. Explicit denials, dispatch checks and replay guards still apply. Existing pending cards are independent of this switch. The review behavior below assumes the default setting of false.
+
 Shell, file writes, and network access each have Allow, Smart auto-approve (`auto`), Ask, or Deny policies. Defaults remain Ask for shell/file writes and Allow for network. A tool reads the current permission when it requests an operation. Ask records the bot, room, task, tool name, description, target, and exact arguments. The UI renders those details. The decision applies to that operation; a pending approval is cancelled on stop or restart and expires after one hour.
 
 Auto uses deterministic rules for the exact operation, without another model request:

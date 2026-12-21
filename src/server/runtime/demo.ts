@@ -116,8 +116,8 @@ export async function runDemo(
     const content = `# Agent Loom demo\n\nThis file was created by the labelled deterministic demo, after the configured file-write permission check. No LLM, email monitoring, web search, or model verification was performed.\n\nTask: ${task.id}\nBot: ${bot.name}\n\n## Workflow\n1. Read the room context.\n2. Inspect the exact file path and proposed content.\n3. Approve or deny the write.\n4. Inspect the activity timeline and result.\n`;
     await say(
       japanese
-        ? `ワークスペースの「${name}」にデモ用メモを保存する承認を求めます。カードで内容を確認できます。\n\n`
-        : `I’m requesting permission to create '${name}' in your workspace. The approval card shows the exact content and destination.\n\n`,
+        ? `ワークスペースの「${name}」に、現在の権限設定に従ってデモ用メモを保存します。\n\n`
+        : `I’ll try to create '${name}' in your workspace under the current permission settings.\n\n`,
     );
     try {
       const result = await tools.invoke('write_file', { path: name, content });

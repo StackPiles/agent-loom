@@ -91,9 +91,11 @@ export function SettingsPage() {
   const [inferenceDirty, setInferenceDirty] = useState(false);
   const [browserDirty, setBrowserDirty] = useState(false);
   const browserRevision = useRef(0);
+  const [approvalOverride, setApprovalOverride] = useState<boolean>();
+  const autoApproveAll = approvalOverride ?? data.settings.autoApproveAll ?? false;
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const hasChanges = dirty || browserDirty;
+  const hasChanges = dirty || browserDirty || approvalOverride !== undefined;
   const [desktop, setDesktop] = useState(
     () => localStorage.getItem('loom.notifications') === 'true',
   );
@@ -298,10 +300,12 @@ export function SettingsPage() {
     }
     setSaving(true);
     try {
+      // A switch-only save must not reapply stale permissions from another tab.
+      const approvalOnly = !dirty && !browserDirty && approvalOverride !== undefined;
       await mutate(
         '/settings',
         'PUT',
-        {
+        approvalOnly ? { autoApproveAll } : {
           model: {
             baseUrl: normalizeModelBaseUrl(draft.model.baseUrl),
             modelId: draft.model.modelId.trim(),
@@ -350,6 +354,7 @@ export function SettingsPage() {
             : {}),
           workspacePath: draft.workspacePath,
           permissions: draft.permissions,
+          ...(approvalOverride !== undefined ? { autoApproveAll } : {}),
           search: {
             provider: draft.search.provider,
             baseUrl: draft.search.baseUrl,
@@ -367,6 +372,7 @@ export function SettingsPage() {
       setImagesDirty(false);
       setInferenceDirty(false);
       setBrowserDirty(false);
+      setApprovalOverride(undefined);
       setDirty(false);
     } catch {
     } finally {
@@ -735,6 +741,7 @@ export function SettingsPage() {
             }}
           />
           <ImageSettings
+            autoApproveAll={autoApproveAll}
             value={{ ...images, apiKeyConfigured: data.settings.images?.apiKeyConfigured ?? false }}
             onChange={setImages}
             apiKey={imageKey}
@@ -749,6 +756,7 @@ export function SettingsPage() {
             permissionDisabled={saving}
           />
           <BrowserSettings
+            autoApproveAll={autoApproveAll}
             value={browser}
             onChange={setBrowser}
             onSave={saveBrowser}
@@ -772,6 +780,22 @@ export function SettingsPage() {
               </div>
             </div>
             <div className="settings-section-body permission-list">
+              <Toggle
+                label={t('すべての操作を自動承認', 'Auto-approve all actions')}
+                checked={autoApproveAll}
+                disabled={saving}
+                onChange={setApprovalOverride}
+                description={t(
+                  '全ルームのボットが、シェル実行、ファイルの上書き、外部通信、Chrome操作、画像生成、メール送信、認証付きAPIの呼び出し、自動化ルールの変更などを確認なしで行えます。',
+                  'Bots in every room can run shell commands, overwrite files, access the network, control Chrome, generate images, send email, use authenticated APIs and change automations without review.',
+                )}
+              />
+              <p className="field-hint">
+                {t(
+                  'オンにして保存すると、「毎回確認」や「自動判定」で確認が必要な操作も自動承認します。拒否・無効の設定と、すでに承認待ちの操作は変わりません。',
+                  'When enabled and saved, new requests under Ask and Smart auto-approve skip review. Denied and disabled operations stay blocked. Pending cards still need a decision.',
+                )}
+              </p>
               {(
                 [
                   {
@@ -824,18 +848,22 @@ export function SettingsPage() {
                   </select>
                 </div>
               ))}
-              <p className="field-hint">
-                {t(
-                  '自動判定は、低リスクの読み取りと新規文書の作成を自動承認します。上書きや任意のコマンドは確認します。',
-                  'Smart auto-approve permits low-risk reads and new documents. Overwrites and arbitrary commands still need approval.',
-                )}
-              </p>
-              <p className="field-hint">
-                {t(
-                  '承認カードには、ツール名・対象・正確な引数を表示します。「許可」はその1回の操作に適用されます。',
-                  'Approval cards show the tool, target, and exact arguments. Each approval applies to one action.',
-                )}
-              </p>
+              {!autoApproveAll && (
+                <>
+                  <p className="field-hint">
+                    {t(
+                      '自動判定は、低リスクの読み取りと新規文書の作成を自動承認します。上書きや任意のコマンドは確認します。',
+                      'Smart auto-approve permits low-risk reads and new documents. Overwrites and arbitrary commands still need approval.',
+                    )}
+                  </p>
+                  <p className="field-hint">
+                    {t(
+                      '承認カードには、ツール名・対象・正確な引数を表示します。「許可」はその1回の操作に適用されます。',
+                      'Approval cards show the tool, target, and exact arguments. Each approval applies to one action.',
+                    )}
+                  </p>
+                </>
+              )}
             </div>
           </section>
           <section className="settings-section">

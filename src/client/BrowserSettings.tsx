@@ -33,6 +33,7 @@ const uploadFields: Array<{
 ];
 
 export function BrowserSettings({
+  autoApproveAll = false,
   value,
   onChange,
   onSave,
@@ -40,6 +41,7 @@ export function BrowserSettings({
   hasActiveTasks = false,
   imageInputEnabled = false,
 }: {
+  autoApproveAll?: boolean;
   value: BrowserSettingsValue;
   onChange: (patch: Partial<BrowserSettingsValue>) => void;
   onSave: (value: BrowserSettingsValue) => Promise<void>;
@@ -433,10 +435,15 @@ export function BrowserSettings({
               </select>
             </Field>
             <p className="field-hint chrome-permission-note">
-              {t(
-                '自動判定ではタブ一覧・ページ内容・スクリーンショットを読み取れます。クリック、入力、ページ移動などは対象と引数を承認カードで確認します。',
-                'Auto permits tab lists, page snapshots, and screenshots. Clicks, filling, navigation, and other actions show their target and arguments in an approval card.',
-              )}
+              {autoApproveAll
+                ? t(
+                    '全ルームの自動承認がオンです。「拒否」以外では、クリックやファイルのアップロードも確認せずに実行します。',
+                    'Workspace auto-approval is on. Unless denied, clicks and file uploads also run without review.',
+                  )
+                : t(
+                    '自動判定ではタブ一覧・ページ内容・スクリーンショットを読み取れます。クリック、入力、ページ移動などは対象と引数を承認カードで確認します。',
+                    'Auto permits tab lists, page snapshots, and screenshots. Clicks, filling, navigation, and other actions show their target and arguments in an approval card.',
+                  )}
             </p>
             <Toggle
               label={t(

@@ -20,6 +20,7 @@ export type ImageSettingsValue = NonNullable<Settings['images']>;
 export { DEFAULT_IMAGE_SETTINGS as defaultImageSettings } from '../shared/model-settings';
 
 export function ImageSettings({
+  autoApproveAll = false,
   value,
   onChange,
   apiKey,
@@ -29,6 +30,7 @@ export function ImageSettings({
   disabledReason,
   permissionDisabled = disabled,
 }: {
+  autoApproveAll?: boolean;
   value: ImageSettingsValue;
   onChange: (values: Partial<ImageSettingsValue>) => void;
   apiKey: string;
@@ -127,15 +129,20 @@ export function ImageSettings({
           <Field
             label={t('ボットの画像生成', 'Bot image generation')}
             hint={
-              value.permission === 'inherit' || !value.permission
+              autoApproveAll
                 ? t(
-                    'ネットワークの「自動」「確認」は、画像生成では毎回確認します。「禁止」の場合は生成できません。',
-                    'Network Auto and Ask require approval for each image. Network Deny always blocks generation.',
+                    '全ルームの自動承認がオンです。画像生成の「禁止」とネットワークの「拒否」は引き続き有効です。',
+                    'Workspace auto-approval is on. Image and network denials still block generation.',
                   )
-                : t(
-                    'ボットの画像生成・編集に適用します。ネットワークが「禁止」の場合は生成・編集できません。',
-                    'Applies to bot image generation and editing. Network Deny always blocks both.',
-                  )
+                : value.permission === 'inherit' || !value.permission
+                  ? t(
+                      'ネットワークの「自動」「確認」は、画像生成では毎回確認します。「禁止」の場合は生成できません。',
+                      'Network Auto and Ask require approval for each image. Network Deny always blocks generation.',
+                    )
+                  : t(
+                      'ボットの画像生成・編集に適用します。ネットワークが「禁止」の場合は生成・編集できません。',
+                      'Applies to bot image generation and editing. Network Deny always blocks both.',
+                    )
             }
           >
             <select

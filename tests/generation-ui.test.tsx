@@ -323,6 +323,25 @@ async function choose(element: HTMLSelectElement, value: string) {
   });
 }
 
+test('auto-approve all is opt-in, reversible during active work and omitted from unrelated saves', async () => {
+  const data = fixture();
+  data.tasks = [job('running')];
+  data.settings.permissions.shell = 'deny';
+  await mount(() => <SettingsPage />, data);
+  const control = toggle('Auto-approve all actions');
+  assert.equal(control.checked, false);
+  await click(control);
+  assert.equal(control.checked, true);
+  assert.equal(button('Save changes').disabled, false);
+  const enabled = await save();
+  assert.deepEqual(enabled.body, { autoApproveAll: true });
+  await rerenderSettings({ ...data, settings: { ...data.settings, autoApproveAll: true } });
+  await choose(select('File writes'), 'auto');
+  assert.equal(Object.hasOwn((await save()).body, 'autoApproveAll'), false);
+  await click(toggle('Auto-approve all actions'));
+  assert.equal((await save()).body.autoApproveAll, false);
+});
+
 test('the sidebar describes the current model without a fake workspace switch', async () => {
   await mount(() => <App />);
   const summary = document.querySelector('.instance-summary')!;

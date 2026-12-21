@@ -9,7 +9,7 @@ import {
 } from '../../shared/service-accounts.js';
 import { normalizeServiceLoginUrl, resolveServiceLogin } from '../../shared/service-login.js';
 import type { Permission } from '../../shared/types.js';
-import type { AutomaticApproval } from './approval-policy.js';
+import { requestToolApproval, type AutomaticApproval } from './approval-policy.js';
 import type { ToolContext } from './contract.js';
 import { throwIfAborted } from './gate.js';
 import { redactServiceCredentialText } from './service-credential-input.js';
@@ -656,16 +656,9 @@ export function addMailTools(context: ToolContext, add: Register, helpers: Helpe
           'This is not an unchanged unsent draft for the current mail account. Inspect it in Accounts.',
         );
       if (account.sendPolicy === 'ask' || network === 'ask') {
-        host.updateTask(task.id, { status: 'awaiting_approval' });
-        if (context.waitForRoom) await context.waitForRoom(signal);
-        throwIfAborted(signal);
-        context.taskInputs?.assertCanStartOperation();
-        host.assertWorkTask?.(task.id);
-        const approved = await host.requestApproval(
+        await requestToolApproval(
+          context,
           {
-            taskId: task.id,
-            roomId: task.roomId,
-            botId: task.botId,
             toolName: 'send_mail',
             summary: `Send email: ${draft.subject || '(no subject)'}`,
             target: `${draft.from} → ${[...draft.to, ...draft.cc, ...draft.bcc].join(', ')}`,
@@ -683,17 +676,9 @@ export function addMailTools(context: ToolContext, add: Register, helpers: Helpe
               ...(draft.replyToMessageId ? { replyToMessageId: draft.replyToMessageId } : {}),
             },
           },
-          AbortSignal.any([signal, AbortSignal.timeout(60 * 60 * 1000)]),
+          signal,
+          'The user denied or cancelled this email. Do not retry or send through another tool.',
         );
-        if (context.waitForRoom) await context.waitForRoom(signal);
-        throwIfAborted(signal);
-        context.taskInputs?.assertCanStartOperation();
-        host.assertWorkTask?.(task.id);
-        host.updateTask(task.id, { status: 'waiting_tool' });
-        if (!approved)
-          throw new Error(
-            'The user denied or cancelled this email. Do not retry or send through another tool.',
-          );
       } else
         host.addActivity({
           taskId: task.id,

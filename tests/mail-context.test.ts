@@ -239,6 +239,17 @@ test('mail context reflects current settings and account changes instead of cach
   assert.doesNotMatch(mailContext(f.context), /renamed@example/);
 });
 
+test('mail context reports auto-approved access while preserving explicit denials', () => {
+  const f = fixture();
+  f.snapshot.settings.autoApproveAll = true;
+  f.snapshot.settings.permissions.network = 'ask';
+  f.accounts[0].sendPolicy = 'ask';
+  assert.equal(details(f.context).accounts[0].read, 'allowed');
+  assert.equal(details(f.context).accounts[0].send, 'allowed');
+  f.accounts[0].sendPolicy = 'deny';
+  assert.equal(details(f.context).accounts[0].send, 'denied');
+});
+
 test('mail context combines network policy, sending policy and actual configuration presence', () => {
   const f = fixture();
   for (const network of ['allow', 'auto', 'ask', 'deny'] as const) {

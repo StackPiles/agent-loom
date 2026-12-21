@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.0 — 2026-12-21
+
+- Add **Settings → Permissions → Auto-approve all actions**. This opt-in setting automatically approves new bot requests in every room. Existing approval cards, explicit denials and disabled tools keep their current behavior.
+
 ## 0.27.0 — 2026-12-17
 
 - Recover a reasoning-only model stop inside the current session. Eligible work and standalone chats can retry after one and three minutes. The task shows recovery progress and the inbox reports exhausted retries or operations needing review.

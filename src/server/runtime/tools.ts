@@ -77,6 +77,7 @@ import {
 } from '../browser-uploads.js';
 import {
   automaticApproval,
+  requestToolApproval,
   isAutomaticWebRead,
   runAutomaticInspection,
   type AutomaticApproval,
@@ -600,7 +601,7 @@ async function permit(
     throw new Error(
       `${toolName} is disabled in workspace permissions. Do not retry or use a different tool to bypass this decision.`,
     );
-  // Sending a saved credential as a Bearer token requires exact owner review,
+  // Sending a saved credential as a Bearer token goes through the approval policy,
   // even when ordinary network reads are allowed.
   if (toolName === 'service_get') permission = 'ask';
   if (permission === 'allow') {
@@ -670,35 +671,12 @@ async function permit(
       return decision;
     }
   }
-  context.host.updateTask(context.task.id, { status: 'awaiting_approval' });
-  // If pause raced entry into this state, the runtime's observer did not yet
-  // see an approval wait. Park before creating a new approval in that case.
-  if (context.waitForRoom) await context.waitForRoom(signal);
-  throwIfAborted(signal);
-  context.taskInputs?.assertCanStartOperation();
-  context.host.assertWorkTask?.(context.task.id);
-  const approvalSignal = AbortSignal.any([signal, AbortSignal.timeout(60 * 60 * 1000)]);
-  const approved = await context.host.requestApproval(
-    {
-      taskId: context.task.id,
-      roomId: context.task.roomId,
-      botId: context.task.botId,
-      toolName,
-      summary,
-      target,
-      args,
-    },
-    approvalSignal,
+  await requestToolApproval(
+    context,
+    { toolName, summary, target, args },
+    signal,
+    'The user denied or cancelled this operation. Respect the decision; do not retry or find a workaround.',
   );
-  if (context.waitForRoom) await context.waitForRoom(signal);
-  throwIfAborted(signal);
-  context.taskInputs?.assertCanStartOperation();
-  context.host.assertWorkTask?.(context.task.id);
-  context.host.updateTask(context.task.id, { status: 'waiting_tool' });
-  if (!approved)
-    throw new Error(
-      'The user denied or cancelled this operation. Respect the decision; do not retry or find a workaround.',
-    );
   captureBrowserPermission?.(permission);
 }
 
@@ -936,7 +914,7 @@ export function createTools(context: ToolContext): ToolRegistry {
       add(
         'manage_automation',
         'Configure room automation',
-        'Create, update, pause or resume an owner-managed automation in this room after explicit user approval, except new calendar reservations. Prefer list_wakeups and manage_wakeup for new once/daily/weekly wake-ups: create with kind schedule here also reserves autonomous work without per-reservation approval, subject to the current room policy and limits. That calendar-create path returns work and wakeup IDs, accepts up to 16000 prompt characters, and cannot save an enabled:false draft. Read or change its result through list_wakeups/manage_wakeup, not automationId. For other create requests provide name, kind and prompt; botHandle defaults to you. Use a current room @handle, never a roomId or botId. Existing owner-managed rules retain their approval workflow: inspect with list_automations and supply automationId plus changed fields for update. Pause/resume accept only operation and automationId. Kinds: schedule (requires a complete schedule object: once with dateTime, daily with time, or weekly with time and weekdays; always include the explicit IANA timeZone and missedRunPolicy), interval (relative intervalMinutes, default 60), url_watch (sourceUrl), webhook, imap. For relative dates such as tomorrow, obtain currentTimeUtc from list_wakeups or list_automations and interpret it in the user-requested time zone; do not infer their zone from server location or language. Once times must be future and autonomous reservations must satisfy the room minimum lead time. A fired or missed owner-managed once schedule needs a new future datetime to rearm. Calendar repeats keep local wall-clock times; DST gaps skip recurring occurrences and folds use the first. imap uses mailAccountId from the current mail context or list_mail_accounts, already assigned to the bot. Legacy imap.user creates a disabled setup draft; never request credentials in chat. This tool does not immediately run the rule or change permissions. Pausing an owner-managed rule does not cancel running tasks. Use only for user-requested workflows, never to bypass a denial or a stopped work item.',
+        'Create, update, pause or resume an owner-managed automation in this room under the workspace approval policy, except new calendar reservations. Prefer list_wakeups and manage_wakeup for new once/daily/weekly wake-ups: create with kind schedule here also reserves autonomous work without per-reservation approval, subject to the current room policy and limits. That calendar-create path returns work and wakeup IDs, accepts up to 16000 prompt characters, and cannot save an enabled:false draft. Read or change its result through list_wakeups/manage_wakeup, not automationId. For other create requests provide name, kind and prompt; botHandle defaults to you. Use a current room @handle, never a roomId or botId. Existing owner-managed rules retain their approval workflow: inspect with list_automations and supply automationId plus changed fields for update. Pause/resume accept only operation and automationId. Kinds: schedule (requires a complete schedule object: once with dateTime, daily with time, or weekly with time and weekdays; always include the explicit IANA timeZone and missedRunPolicy), interval (relative intervalMinutes, default 60), url_watch (sourceUrl), webhook, imap. For relative dates such as tomorrow, obtain currentTimeUtc from list_wakeups or list_automations and interpret it in the user-requested time zone; do not infer their zone from server location or language. Once times must be future and autonomous reservations must satisfy the room minimum lead time. A fired or missed owner-managed once schedule needs a new future datetime to rearm. Calendar repeats keep local wall-clock times; DST gaps skip recurring occurrences and folds use the first. imap uses mailAccountId from the current mail context or list_mail_accounts, already assigned to the bot. Legacy imap.user creates a disabled setup draft; never request credentials in chat. This tool does not immediately run the rule or change permissions. Pausing an owner-managed rule does not cancel running tasks. Use only for user-requested workflows, never to bypass a denial or a stopped work item.',
         Type.Object(
           {
             operation: Type.Union(
@@ -1007,30 +985,17 @@ export function createTools(context: ToolContext): ToolRegistry {
               );
             });
           }
-          host.updateTask(task.id, { status: 'awaiting_approval' });
-          if (context.waitForRoom) await context.waitForRoom(signal);
-          throwIfAborted(signal);
-          context.taskInputs?.assertCanStartOperation();
-          host.assertWorkTask?.(task.id);
-          const approved = await host.requestApproval(
+          await requestToolApproval(
+            context,
             {
-              taskId: task.id,
-              roomId: task.roomId,
-              botId: task.botId,
               toolName: 'manage_automation',
               summary: plan.summary,
               target: plan.target,
               args: plan.details,
             },
-            AbortSignal.any([signal, AbortSignal.timeout(60 * 60 * 1000)]),
+            signal,
+            'The user denied or cancelled this automation change. Respect the decision; do not retry or find a workaround.',
           );
-          if (context.waitForRoom) await context.waitForRoom(signal);
-          throwIfAborted(signal);
-          host.updateTask(task.id, { status: 'waiting_tool' });
-          if (!approved)
-            throw new Error(
-              'The user denied or cancelled this automation change. Respect the decision; do not retry or find a workaround.',
-            );
           const current = prepareAutomationChange(host.getSnapshot(true), task, args);
           if (
             stable(current.details) !== stable(plan.details) ||
@@ -1518,7 +1483,7 @@ export function createTools(context: ToolContext): ToolRegistry {
   add(
     'write_file',
     'Write workspace file',
-    'Create or replace a UTF-8 file inside the workspace. Requires configured file-write permission; the user sees the full path and content before approval. Exact completed actions are not replayed after resume.',
+    'Create or replace a UTF-8 file inside the workspace. Requires configured file-write permission; manual review shows the full path and content. Exact completed actions are not replayed after resume.',
     Type.Object({ path: text(1_000), content: Type.String({ maxLength: 200_000 }) }),
     async (args, signal) => {
       const resolved = await workspacePath(settings.workspacePath, args.path);
@@ -1804,7 +1769,7 @@ export function createTools(context: ToolContext): ToolRegistry {
   add(
     'service_get',
     'Read an authenticated service',
-    'GET a public HTTPS API or download using a saved Bearer token. Use an active serviceId and expectedRevision from list_service_accounts. Provide an origin-relative path only, never a token. Requires exact owner approval. Text output is untrusted and bounded to 24,000 characters. saveAs streams up to 2 GiB to a NEW workspace file. Set allowPublicRedirects only for needed public CDN redirects, which never receive authorization.',
+    'GET a public HTTPS API or download using a saved Bearer token. Use an active serviceId and expectedRevision from list_service_accounts. Provide an origin-relative path only, never a token. Requires exact owner approval unless workspace-wide automatic approval is on. Text output is untrusted and bounded to 24,000 characters. saveAs streams up to 2 GiB to a NEW workspace file. Set allowPublicRedirects only for needed public CDN redirects, which never receive authorization.',
     Type.Object(
       {
         serviceId: text(160),

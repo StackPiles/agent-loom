@@ -130,6 +130,7 @@ const settingsSchema = z.object({
     .optional(),
   demoMode: z.boolean().optional(),
   autoLearn: z.boolean().optional(),
+  autoApproveAll: z.boolean().optional(),
   maxHandoffs: z.number().int().min(0).max(MAX_HANDOFF_LIMIT).nullable().optional(),
   workspacePath: z
     .string()

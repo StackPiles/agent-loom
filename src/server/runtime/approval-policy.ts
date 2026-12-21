@@ -1,10 +1,56 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { isIP } from 'node:net';
+import type { Approval } from '../../shared/types.js';
 import type { ToolContext } from './contract.js';
 import { isPublicAddress } from './network.js';
 import { listWorkspace, workspacePath } from './workspace.js';
 import { throwIfAborted } from './gate.js';
+
+// Called only after tool-specific eligibility, denial and replay checks.
+// Preserve the original permission for dispatch checks and future operations.
+export async function requestToolApproval(
+  context: ToolContext,
+  action: Pick<Approval, 'toolName' | 'summary' | 'target' | 'args'>,
+  signal: AbortSignal,
+  denialMessage: string,
+): Promise<void> {
+  const { host, task } = context;
+  const ids = { taskId: task.id, roomId: task.roomId, botId: task.botId };
+  const settings = host.getSettings?.() ?? host.getSnapshot(true).settings;
+  if (settings.autoApproveAll === true) {
+    throwIfAborted(signal);
+    context.taskInputs?.assertCanStartOperation();
+    host.assertWorkTask?.(task.id);
+    // The tool activity already carries public arguments. Don't copy mail bodies here.
+    host.addActivity({
+      ...ids,
+      kind: 'approval',
+      approvalRule: 'auto_approve_all',
+      title: 'Automatically approved',
+      detail: [action.toolName, action.target].join('\n').slice(0, 8000),
+      status: 'success',
+    });
+    return;
+  }
+
+  host.updateTask(task.id, { status: 'awaiting_approval' });
+  // A pause can race entry into the waiting state. Park before creating a card.
+  if (context.waitForRoom) await context.waitForRoom(signal);
+  throwIfAborted(signal);
+  context.taskInputs?.assertCanStartOperation();
+  host.assertWorkTask?.(task.id);
+  const approved = await host.requestApproval(
+    { ...ids, ...action },
+    AbortSignal.any([signal, AbortSignal.timeout(60 * 60 * 1000)]),
+  );
+  if (context.waitForRoom) await context.waitForRoom(signal);
+  throwIfAborted(signal);
+  context.taskInputs?.assertCanStartOperation();
+  host.assertWorkTask?.(task.id);
+  host.updateTask(task.id, { status: 'waiting_tool' });
+  if (!approved) throw new Error(denialMessage);
+}
 
 const DOCUMENT_EXTENSIONS = new Set(['.md', '.txt', '.csv', '.tsv']);
 const MAX_AUTO_DOCUMENT_BYTES = 64 * 1024;

@@ -162,6 +162,7 @@ export interface Settings {
   autoLearn: boolean;
   maxHandoffs: HandoffLimit;
   workspacePath: string;
+  autoApproveAll?: boolean;
   permissions: { shell: Permission; fileWrite: Permission; network: Permission };
   search: { provider: 'none' | 'searxng' | 'brave'; baseUrl: string; apiKeyConfigured: boolean };
 }
