@@ -9,6 +9,11 @@ import type { WakeupInput } from '../src/server/work.js';
 import { SUMMARY_BUDGET_FAILURE } from '../src/shared/context-recovery.js';
 import { LEARNING_VERSION_CONFLICT } from '../src/shared/learning.js';
 import type { Bot, Memory, Room, Task } from '../src/shared/types.js';
+import type {
+  WorkResumeEvidence,
+  WorkResumeItem,
+  WorkResumeResult,
+} from '../src/shared/work-resume.js';
 import {
   DEFAULT_AUTONOMOUS_WAKEUP_POLICY,
   type WorkItem,
@@ -104,6 +109,33 @@ async function fixture(t: TestContext, enabled = true) {
     },
     work(id: string) {
       return f.store.get<WorkItem>('workItems', id)!;
+    },
+    selection(work: WorkItem, ...tasks: Task[]): WorkResumeItem {
+      return {
+        workId: work.id,
+        baseRevision: running.store.get<WorkItem>('workItems', work.id)!.revision,
+        tasks: tasks.length
+          ? tasks.map(({ id }) => ({ id, updatedAt: running.controller.getTask(id)!.updatedAt }))
+          : undefined,
+      };
+    },
+    async preview(...workIds: string[]): Promise<WorkResumeEvidence[]> {
+      const response = await running.app.inject({
+        method: 'POST',
+        url: '/api/work-items/resume/preview',
+        payload: { workIds },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().reviews;
+    },
+    async resume(...items: WorkResumeItem[]): Promise<WorkResumeResult[]> {
+      const response = await running.app.inject({
+        method: 'POST',
+        url: '/api/work-items/resume',
+        payload: { items },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().results;
     },
     wake(id: string) {
       return f.store.get<Wakeup>('wakeups', id)!;
@@ -241,6 +273,284 @@ test('owner resume preserves pending checks omitted by older clients and honors 
   assert.equal(cleared.statusCode, 200, cleared.body);
   assert.deepEqual(cleared.json().checkpoint.pendingChecks, []);
   assert.equal(cleared.json().status, 'active');
+});
+
+test('batch resume requires a current outcome review but no comment, and tasks are opt-in', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  const paused = f.schedule();
+  await f.controller.work.changeStatus(paused.work.id, 'paused');
+  const checkpoint = {
+    ...work.checkpoint,
+    pendingChecks: ['Check for a reply later.'],
+    uncertainActions: ['Was draft_1 delivered?'],
+  };
+  const blocked = await f.controller.manageWork(source.id, {
+    operation: 'update',
+    workId: work.id,
+    baseRevision: work.revision,
+    checkpoint,
+  });
+  f.store.put('mailDrafts', { id: 'draft_1', status: 'unknown' });
+  f.controller.saveOperation({
+    key: 'unconfirmed-delivery',
+    taskId: source.id,
+    toolName: 'send_mail',
+    args: { draftId: 'draft_1' },
+    status: 'failed',
+    uncertainty: { kind: 'mail', draftId: 'draft_1' },
+    updatedAt: new Date().toISOString(),
+  });
+  const receipt = () => f.controller.getOperation('unconfirmed-delivery')!.uncertainty!;
+  f.controller.updateTask(source.id, { status: 'failed' });
+  const selection = f.selection(work);
+  const previews = await f.preview(paused.work.id, work.id);
+  assert.equal(previews.length, 1);
+  const [{ workId, receiptVersion, operations }] = previews;
+  assert.equal(workId, work.id);
+  assert.deepEqual(operations, [
+    {
+      taskId: source.id,
+      toolName: 'send_mail',
+      draftId: 'draft_1',
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  const [missing, success] = await f.resume(selection, f.selection(paused.work));
+  assert.ok(missing.error);
+  assert.deepEqual(success, { workId: paused.work.id, queuedTaskIds: [] });
+  assert.equal(f.work(paused.work.id).status, 'active');
+  assert.equal(f.controller.getTask(paused.source.id)?.status, 'stopped');
+  assert.ok((await f.resume({ ...selection, review: {} }))[0].error);
+  const review = { receiptVersion };
+  const [stale] = await f.resume({ ...selection, baseRevision: work.revision, review });
+  assert.ok(stale.error);
+  assert.deepEqual(f.work(work.id), blocked);
+  assert.equal(receipt().reviewedAt, undefined);
+
+  const [reviewed] = await f.resume({ ...selection, review });
+  assert.deepEqual(reviewed, { workId: work.id, queuedTaskIds: [] });
+  assert.deepEqual(f.work(work.id).checkpoint, { ...checkpoint, uncertainActions: [] });
+  assert.ok(f.work(work.id).reviewedAt);
+  assert.equal(receipt().reviewedAt, f.work(work.id).reviewedAt);
+  assert.equal(f.store.get<{ status: string }>('mailDrafts', 'draft_1')?.status, 'unknown');
+  assert.equal(f.controller.getTask(source.id)?.status, 'failed');
+  f.advance(initial + 1);
+  await f.controller.work.changeStatus(work.id, 'paused');
+  assert.deepEqual(await f.preview(work.id), []);
+  const [historical] = await f.resume(f.selection(work, source));
+  assert.ok(historical.error, 'a later pause must not resurrect a previously reviewed failure');
+  assert.equal(f.work(work.id).status, 'paused');
+});
+
+test('review cannot bypass a pending or unknown send without a durable mail marker', async (t) => {
+  const f = await fixture(t);
+  const { work, source } = f.schedule();
+  f.controller.updateTask(source.id, { status: 'interrupted' });
+  f.controller.saveOperation({
+    key: 'unmarked-delivery',
+    taskId: source.id,
+    toolName: 'send_mail',
+    args: { draftId: 'draft_1' },
+    status: 'failed',
+    updatedAt: new Date().toISOString(),
+  });
+  const selection = f.selection(work, source);
+  for (const status of ['sending', 'unknown']) {
+    f.store.put('mailDrafts', { id: 'draft_1', status });
+    const [evidence] = await f.preview(work.id);
+    const [rejected] = await f.resume({
+      ...selection,
+      ...(evidence ? { review: { receiptVersion: evidence.receiptVersion } } : {}),
+    });
+    assert.ok(rejected.error);
+    assert.equal(f.work(work.id).reviewedAt, undefined);
+    assert.equal(f.controller.getTask(source.id)?.status, 'interrupted');
+  }
+});
+
+test('batch resume rechecks failed effects that are missing from the checkpoint', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  const sibling = f.task({ parentTaskId: source.id, botId: 'bot_nova' });
+  f.complete(sibling.id);
+  f.controller.updateTask(source.id, { status: 'failed' });
+  const selection = f.selection(work, source);
+  const receipt = {
+    key: 'prior-click',
+    taskId: sibling.id,
+    toolName: 'browser_use',
+    args: { operation: 'click', uid: 'private target' },
+    status: 'failed' as const,
+    result: 'private result',
+    updatedAt: new Date().toISOString(),
+  };
+  f.controller.saveOperation({
+    ...receipt,
+    key: 'not-dispatched',
+    result:
+      'The Chrome operation timed out. No page action was issued; obtain a fresh snapshot before continuing. Stage: preflight; elapsed: 34543 ms.',
+  });
+  assert.deepEqual(await f.preview(work.id), []);
+  f.controller.saveOperation(receipt);
+  const [before] = await f.preview(work.id);
+  assert.deepEqual(before.operations, [
+    { taskId: sibling.id, toolName: 'browser_use', updatedAt: receipt.updatedAt },
+  ]);
+  assert.ok((await f.resume(selection))[0].error);
+  // Another receipt can arrive without changing the work or the selected task.
+  f.controller.saveOperation({ ...receipt, key: 'late-write', toolName: 'write_file' });
+  const [stale] = await f.resume({
+    ...selection,
+    review: { receiptVersion: before.receiptVersion },
+  });
+  assert.ok(stale.error);
+  assert.equal(f.work(work.id).reviewedAt, undefined);
+  assert.equal(f.controller.getTask(source.id)?.status, 'failed');
+  const [current] = await f.preview(work.id);
+  assert.equal(current.operations.length, 2);
+  assert.notEqual(current.receiptVersion, before.receiptVersion);
+  const [success] = await f.resume({
+    ...selection,
+    review: { receiptVersion: current.receiptVersion },
+  });
+  assert.deepEqual(success.queuedTaskIds, [source.id]);
+  assert.equal(f.controller.getOperation(receipt.key)?.status, 'failed');
+  assert.equal(f.controller.getOperation('late-write')?.status, 'failed');
+});
+
+test('a restarted work can resume after inspecting an orphaned operation without repeating it', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  f.controller.updateTask(source.id, { status: 'running' });
+  const receipt = {
+    key: 'orphan-click',
+    taskId: source.id,
+    toolName: 'browser_use',
+    args: { operation: 'click' },
+    status: 'started' as const,
+    updatedAt: new Date().toISOString(),
+  };
+  f.controller.saveOperation(receipt);
+  f.advance(initial + 1);
+  const restarted = await f.restart();
+  f.started.length = 0;
+  const selection = f.selection(work);
+  const [evidence] = await f.preview(work.id);
+  assert.equal(evidence.operations[0].taskId, source.id);
+  assert.ok((await f.resume(selection))[0].error);
+  const [reviewed] = await f.resume({
+    ...selection,
+    review: { receiptVersion: evidence.receiptVersion },
+  });
+  assert.deepEqual(reviewed, { workId: work.id, queuedTaskIds: [] });
+  assert.equal(restarted.store.get<WorkItem>('workItems', work.id)?.status, 'active');
+  assert.equal(restarted.controller.getTask(source.id)?.status, 'interrupted');
+  assert.equal(restarted.controller.getOperation(receipt.key)?.status, 'started');
+  assert.deepEqual(f.started, []);
+});
+
+test('batch resume commits each work and all its selected tasks together before dispatch', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  const child = f.task({ parentTaskId: source.id, botId: 'bot_nova' });
+  const other = f.schedule();
+  const blocked = await f.controller.manageWork(source.id, {
+    operation: 'update',
+    workId: work.id,
+    baseRevision: work.revision,
+    checkpoint: { ...work.checkpoint, uncertainActions: ['Check the saved draft.'] },
+  });
+  f.started.length = 0;
+  f.controller.updateTask(source.id, { status: 'failed' });
+  f.controller.updateTask(child.id, { status: 'interrupted' });
+  f.controller.updateTask(other.source.id, { status: 'failed' });
+  const review = { summary: 'Draft saved', nextStep: 'Read the draft' };
+  const selection = { ...f.selection(work, source, child), review };
+  f.store.patch<Bot>('bots', child.botId, { enabled: false });
+  const [failure, success] = await f.resume(selection, f.selection(other.work, other.source));
+  assert.ok(failure.error);
+  assert.deepEqual(failure.queuedTaskIds, []);
+  assert.deepEqual(f.work(work.id), blocked);
+  assert.equal(f.controller.getTask(source.id)?.status, 'failed');
+  assert.equal(f.controller.getTask(child.id)?.status, 'interrupted');
+  assert.deepEqual(success, { workId: other.work.id, queuedTaskIds: [other.source.id] });
+  assert.deepEqual(f.started, [other.source.id]);
+
+  f.store.patch<Bot>('bots', child.botId, { enabled: true });
+  const [resumed] = await f.resume(selection);
+  assert.deepEqual(resumed, { workId: work.id, queuedTaskIds: [source.id, child.id] });
+  assert.equal(f.work(work.id).status, 'active');
+  assert.deepEqual(f.work(work.id).checkpoint, { ...work.checkpoint, ...review });
+  assert.equal(f.controller.getTask(child.id)?.workRunId, source.rootTaskId);
+  assert.equal(f.controller.getTask(child.id)?.parentTaskId, source.id);
+  assert.equal(f.tasks().length, 3);
+  assert.ok((await f.resume(selection))[0].error, 'replaying the request must not queue twice');
+  assert.deepEqual(f.started, [other.source.id, source.id, child.id]);
+  // The current blocker can fail again at the same instant as the previous review.
+  f.controller.updateTask(source.id, { status: 'failed' });
+  const [retry] = await f.resume(f.selection(work, source));
+  assert.deepEqual(retry.queuedTaskIds, [source.id]);
+});
+
+test('batch resume rejects foreign, stopped, archived or stale tasks and in-flight effects', async (t) => {
+  const f = await fixture(t);
+  const { source, work } = f.schedule();
+  const stopped = f.task({ parentTaskId: source.id, botId: 'bot_nova' });
+  const foreign = f.schedule();
+  f.controller.updateTask(source.id, { status: 'failed' });
+  f.controller.updateTask(stopped.id, { status: 'stopped' });
+  f.controller.updateTask(foreign.source.id, { status: 'failed' });
+  const blocked = f.work(work.id);
+  const stale = f.selection(work, source);
+  const duplicate = await f.app.inject({
+    method: 'POST',
+    url: '/api/work-items/resume',
+    payload: { items: [stale, stale] },
+  });
+  assert.equal(duplicate.statusCode, 400);
+  assert.deepEqual(f.work(work.id), blocked);
+  f.advance(initial + 1);
+  f.controller.updateTask(source.id, { status: 'interrupted' });
+  for (const item of [f.selection(work, foreign.source), f.selection(work, stopped), stale])
+    assert.ok((await f.resume(item))[0].error);
+  f.store.patch<Task>('tasks', source.id, { archivedAt: new Date().toISOString() });
+  assert.ok((await f.resume(f.selection(work, source)))[0].error);
+  f.store.patch<Task>('tasks', source.id, { archivedAt: undefined });
+  const abort = new AbortController();
+  const approval = f.controller.requestApproval(
+    {
+      taskId: stopped.id,
+      roomId: stopped.roomId,
+      botId: stopped.botId,
+      toolName: 'write_file',
+      target: 'review.txt',
+      summary: 'Save review',
+      args: {},
+    },
+    abort.signal,
+  );
+  assert.ok((await f.resume(f.selection(work, source)))[0].error);
+  abort.abort();
+  assert.equal(await approval, false);
+  f.controller.saveOperation({
+    key: 'unresolved-click',
+    taskId: source.id,
+    toolName: 'browser_use',
+    args: { operation: 'click' },
+    status: 'started',
+    updatedAt: new Date().toISOString(),
+  });
+  assert.ok((await f.resume(f.selection(work, source)))[0].error);
+  assert.deepEqual(f.work(work.id), blocked);
+  assert.equal(f.controller.getTask(source.id)?.status, 'interrupted');
+  assert.equal(f.controller.getTask(foreign.source.id)?.status, 'failed');
+  f.controller.saveOperation({
+    ...f.controller.getOperation('unresolved-click')!,
+    status: 'completed',
+  });
+  const [resolved] = await f.resume(f.selection(work, source));
+  assert.deepEqual(resolved.queuedTaskIds, [source.id]);
 });
 
 test('recurring work uses a fresh occurrence only at each calendar dispatch and coalesces missed days', async (t) => {

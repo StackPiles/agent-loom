@@ -463,7 +463,8 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
   for (const id of pausedTasks) assert.equal(store.get('tasks', id).status, 'stopped');
   assert.equal(store.get('wakeups', 'ui_autonomous_nova').status, 'scheduled');
   await capture(card, 'autonomous-paused-mobile-390x844', `${card} .autonomous-work-actions`);
-  await mutate(`/api/work-items/${workId}/resume`, card, '仕事を再開');
+  const resumePath = '/api/work-items/resume';
+  await mutate(resumePath, card, '仕事を再開');
   await page.waitForFunction(
     (selector) =>
       document.querySelector(`${selector} .autonomous-work-status`)?.textContent === '起床待ち',
@@ -535,11 +536,7 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
   // draft and displays a readable error before a normal real-app retry.
   let rejectOnce = true;
   const intercept = (request) => {
-    if (
-      rejectOnce &&
-      request.method() === 'POST' &&
-      request.url() === `${origin}/api/work-items/${workId}/resume`
-    ) {
+    if (rejectOnce && request.method() === 'POST' && request.url() === origin + resumePath) {
       rejectOnce = false;
       void request.respond({
         status: 409,
@@ -555,8 +552,7 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
   try {
     const rejected = page.waitForResponse(
       (response) =>
-        response.url() === `${origin}/api/work-items/${workId}/resume` &&
-        response.request().method() === 'POST',
+        response.url() === origin + resumePath && response.request().method() === 'POST',
     );
     await page.click(submit);
     assert.equal((await rejected).status(), 409);
@@ -578,7 +574,7 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
     await page.setRequestInterception(false);
     page.off('request', intercept);
   }
-  await mutate(`/api/work-items/${workId}/resume`, review, '確認を記録して再開');
+  await mutate(resumePath, review, '確認を記録して再開');
   await page.waitForSelector(review, { hidden: true });
   const resumed = store.get('workItems', workId);
   assert.equal(resumed.status, 'active');
@@ -613,6 +609,97 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
     'terminal work has no lifecycle mutation buttons',
   );
   await capture(card, 'autonomous-cancelled-mobile-390x844');
+  await page.$$eval('.toast-stack .toast > button', (buttons) =>
+    buttons.forEach((button) => button.click()),
+  );
+  await page.waitForSelector('.toast-stack .toast', { hidden: true });
+  await click('.autonomous-work-history', '終了した仕事を隠す');
+
+  // Two independent failures, one requiring outcome review. The synthetic
+  // runtime completes a queued task immediately, without contacting a model.
+  const resumeWorks = ['ui_resume_failed', 'ui_resume_interrupted'];
+  const uncertainAction = '週次レポートの送信結果を確認してください。';
+  for (const [index, id] of resumeWorks.entries()) {
+    const taskId = `${id}_task`;
+    store.put('tasks', {
+      ...task(taskId, 'bot_aster', index ? 'interrupted' : 'failed'),
+      prompt: index
+        ? '一次資料の変更点を比較してください。'
+        : '送信済みのレポートを確認し、次回の予定を整理してください。',
+      workId: id,
+      rootTaskId: taskId,
+      workRunId: taskId,
+      completedAt: stamp,
+    });
+    store.put('workItems', {
+      ...work,
+      id,
+      sourceTaskId: taskId,
+      name: index ? '一次資料の追加調査' : '週次レポートの送信状況と今後の予定の確認',
+      status: 'blocked',
+      checkpoint: { ...work.checkpoint, uncertainActions: index ? [] : [uncertainAction] },
+    });
+  }
+  controller.changed();
+  const row = `.work-resume-row[data-resume-id="${resumeWorks[0]}"]`;
+  const selectAll = '.work-resume-bar input[type="checkbox"]';
+  const includeTasks = `${review} .work-resume-tasks input`;
+  await page.waitForSelector(row, { visible: true });
+  await page.focus(`${row} > button`);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector(review, { visible: true });
+  assert.ok(
+    await page.$eval(review, (form, text) => form.textContent.includes(text), uncertainAction),
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(review, { hidden: true });
+  assert.equal(store.get('workItems', resumeWorks[0]).status, 'blocked');
+  await page.focus(selectAll);
+  await page.keyboard.press('Space');
+  assert.equal(
+    await page.$$eval('.work-resume-row > label input:checked', (nodes) => nodes.length),
+    2,
+  );
+  assert.equal(await page.$(`${row} details[open]`), null, 'selection keeps the work collapsed');
+  await capture(row, 'work-resume-row-mobile-390x844');
+  await page.setViewport({ width: 1416, height: 900, deviceScaleFactor: 1 });
+  await capture('.work-resume-bar', 'work-resume-list-desktop-1416x900');
+  await page.click('.work-resume-bar button');
+  await page.waitForSelector(includeTasks, { visible: true });
+  assert.equal(await page.$eval(includeTasks, (node) => node.checked), false);
+  assert.ok(
+    await page.$eval(review, (form, text) => form.textContent.includes(text), uncertainAction),
+  );
+  await page.click(includeTasks);
+  assert.equal(await page.$eval(submit, (node) => node.disabled), true);
+  await page.click(`${review} .autonomous-work-review-confirm input`);
+  assert.equal(await page.$eval(submit, (node) => node.disabled), false, 'no comment required');
+  await capture(review, 'work-resume-review-desktop-1416x900');
+  await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+  await page.click(`${review} .work-resume-tasks summary`);
+  const taskChoice = `${review} .work-resume-tasks details input`;
+  assert.equal(await page.$$eval(`${taskChoice}:checked`, (nodes) => nodes.length), 2);
+  await page.focus(taskChoice);
+  await page.keyboard.press('Space');
+  assert.equal(await page.$eval(includeTasks, (node) => node.indeterminate), true);
+  await page.keyboard.press('Space');
+  await capture(review, 'work-resume-review-mobile-390x844', submit);
+  await mutate(resumePath, review, '確認を記録して再開');
+  await page.waitForSelector(review, { hidden: true });
+  for (const id of resumeWorks) {
+    const item = store.get('workItems', id);
+    assert.equal(item.status, 'active');
+    assert.deepEqual(item.checkpoint, work.checkpoint, 'only the uncertainty was cleared');
+    assert.equal(store.get('tasks', `${id}_task`).status, 'completed');
+  }
+  for (const id of pausedTasks) assert.equal(store.get('tasks', id).status, 'stopped');
+  for (const message of store.list('messages'))
+    if (resumeWorks.some((id) => message.taskId === `${id}_task`))
+      store.remove('messages', message.id);
+  for (const id of resumeWorks) {
+    store.remove('tasks', `${id}_task`);
+    store.remove('workItems', id);
+  }
 
   // Review an unfinished peer and optional future scope without stopping either
   // implicitly. This is a separate fixture so the pause/cancel coverage remains
@@ -761,7 +848,8 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
     'ordinary wake-up waits have no attention warning; unresolved outcomes do',
     'pause stops linked queued tasks and holds reservations; work resume does not replay those tasks',
     'individual cancellation affects only its reservation and records owner provenance',
-    'uncertain review requires actual-result text, a next step and explicit confirmation, retains drafts after HTTP failure, and preserves earlier progress',
+    'uncertain review requires explicit confirmation, retains optional comments after HTTP failure, and preserves earlier progress',
+    'collapsed work rows support keyboard selection, quick review, and one comment-free bulk resume with explicit opt-in for failed and interrupted tasks',
     'whole-work cancellation stops linked work and future reservations and retains terminal history',
     'completion review requires explicit decisions and evidence, preserving a required queued peer while saving optional scope without replay',
     'reassessing a wait can dismiss a redundant peer and complete the work without duplicating an earlier follow-up; mobile controls stay in bounds',

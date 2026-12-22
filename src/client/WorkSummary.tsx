@@ -145,7 +145,6 @@ export function WorkSummary({ work, children }: { work: WorkItem; children: Reac
           display: 'flex',
           alignItems: 'flex-start',
           gap: 10,
-          padding: '12px 14px',
           cursor: 'pointer',
           listStyle: 'none',
         }}
@@ -169,11 +168,7 @@ export function WorkSummary({ work, children }: { work: WorkItem; children: Reac
             <strong
               title={work.name}
               style={{
-                display: 'block',
                 fontSize: 13,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
               }}
             >
               {work.name}

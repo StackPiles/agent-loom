@@ -26,6 +26,7 @@ import { WorkPlans } from './work-plans.js';
 import type { WorkPlanEdit } from '../shared/work-plans.js';
 import { WorkDecisions, runningOperation } from './work-decisions.js';
 import type { WakeupListOptions } from '../shared/work.js';
+import type { WorkResumeItem, WorkResumeResult } from '../shared/work-resume.js';
 import { SchedulingService, type PriorityRequest } from './scheduling.js';
 import type {
   NewTask,
@@ -61,7 +62,11 @@ import { listTaskInputs, markTaskInputsDelivered, receiveTaskInput } from './tas
 import { reconcileAutomaticTaskHistory } from './task-history.js';
 import { recoverLegacyUpdateWork } from './update-work-recovery.js';
 import { RETRY_DELAYS_MS } from '../shared/work.js';
-import { automaticTaskRecoveryAllowed, dueWorkTaskRetries } from './work-task-recovery.js';
+import {
+  automaticTaskRecoveryAllowed,
+  dueWorkTaskRetries,
+  readWorkResumeState,
+} from './work-task-recovery.js';
 import { SnapshotChanges } from './snapshot-patches.js';
 import { readBrowserMessageHistory, projectBrowserHistoryPatch } from './room-history.js';
 import { projectActivityPreview, type StoredActivity } from './activity-storage.js';
@@ -119,6 +124,7 @@ export class Controller implements RuntimeHost {
   private taskHistoryDirty = true;
   private readonly standaloneRetries = new Set<string>();
   private readonly contextHeldTasks = new Set<string>();
+  private readonly interruptedOperations: Set<string>;
   private readonly learning: LearningStore;
   private readonly scheduling: SchedulingService;
   readonly work: WorkService;
@@ -126,6 +132,14 @@ export class Controller implements RuntimeHost {
   readonly plans: WorkPlans;
   constructor(readonly store: Store) {
     this.dataDir = store.dataDir;
+    // The exclusive store lock means only claims already present at startup
+    // can have lost their executor. A timestamp cannot establish this.
+    const claims = store.db
+      .prepare(
+        "SELECT id FROM objects WHERE kind='operations' AND json_extract(data,'$.status')='started'",
+      )
+      .iterate() as IterableIterator<{ id: string }>;
+    this.interruptedOperations = new Set(Array.from(claims, ({ id }) => id));
     this.learning = new LearningStore(store);
     this.scheduling = new SchedulingService(store, {
       assertEligible: (taskId) => this.assertSchedulingTarget(taskId),
@@ -1118,10 +1132,70 @@ export class Controller implements RuntimeHost {
     return resumed;
   }
 
-  private requeueTask(task: Task, automaticRetryAttempts?: number): Task {
+  previewWorkResume(workIds: string[]) {
+    const { byWork } = readWorkResumeState(
+      this.store,
+      workIds,
+      ACTIVE,
+      this.interruptedOperations,
+      true,
+    );
+    return Array.from(byWork.values()).flatMap((state) => state.evidence ?? []);
+  }
+
+  resumeWorkItems(items: WorkResumeItem[]): WorkResumeResult[] {
+    if (this.maintenance) problem('Agent Loom is updating. Please wait for it to restart.', 503);
+    if (this.closing) problem('The server is shutting down.', 503);
+    const state = readWorkResumeState(
+      this.store,
+      items.map((item) => item.workId),
+      ACTIVE,
+      this.interruptedOperations,
+    );
+    const results: WorkResumeResult[] = [];
+    for (const item of items) {
+      const { workId } = item;
+      let queued: Task[];
+      this.store.db.exec('BEGIN IMMEDIATE');
+      try {
+        const tasks = this.work.resumeSelected(item, state.byWork.get(workId)!);
+        queued = tasks.map((task, index) =>
+          this.requeueTask(task, undefined, state.activeCount + index),
+        );
+        this.store.db.exec('COMMIT');
+      } catch (error) {
+        this.store.db.exec('ROLLBACK');
+        const { statusCode, message } = error as Error & { statusCode?: number };
+        results.push({
+          workId,
+          queuedTaskIds: [],
+          error:
+            statusCode && statusCode >= 400 && statusCode < 500
+              ? message
+              : 'This work could not be resumed.',
+        });
+        continue;
+      }
+      // Runtime admission is a microtask. No rolled-back task can reach it.
+      state.activeCount += queued.length;
+      for (const task of queued) this.startPersisted(task);
+      results.push({ workId, queuedTaskIds: queued.map((task) => task.id) });
+    }
+    if (results.some((result) => !result.error)) {
+      this.taskHistoryDirty = true;
+      this.changed();
+    }
+    return results;
+  }
+
+  private requeueTask(
+    task: Task,
+    automaticRetryAttempts?: number,
+    activeCount = this.store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status)).length,
+  ): Task {
     if (!['stopped', 'interrupted', 'failed'].includes(task.status))
       problem('Only stopped, interrupted, or failed tasks can be resumed.', 409);
-    if (this.store.list<Task>('tasks').filter((t) => ACTIVE.has(t.status)).length >= 200)
+    if (activeCount >= 200)
       problem('The task queue is full. Stop queued work before resuming.', 429);
     this.validateTarget(task.roomId, task.botId);
     if (task.contextWorkId) this.work.assertAdmission(task, undefined, task.id);
@@ -1416,6 +1490,7 @@ export class Controller implements RuntimeHost {
       ...(uncertainty ? { uncertainty } : {}),
       id: operation.key,
     });
+    this.interruptedOperations.delete(operation.key);
     if (
       operation.status !== 'started' &&
       this.store.get<Task>('tasks', operation.taskId)?.stopContext?.decisionId

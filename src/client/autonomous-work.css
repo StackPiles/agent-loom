@@ -85,6 +85,105 @@
   flex-direction: column;
   gap: 14px;
 }
+.compact-work > summary {
+  padding: 12px 14px;
+}
+.compact-work > summary strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-resume-bar,
+.work-resume-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--sage-dark);
+}
+.work-resume-bar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.work-resume-check {
+  cursor: pointer;
+  min-height: 36px;
+  line-height: 1.6;
+}
+.work-resume-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--sage-dark);
+}
+.work-resume-check input:focus-visible {
+  outline: 2px solid var(--sage-dark);
+  outline-offset: 3px;
+}
+.work-resume-row {
+  position: relative;
+  min-width: 0;
+}
+.work-resume-row > .work-resume-check,
+.work-resume-row > .button {
+  position: absolute;
+  top: 7px;
+}
+.work-resume-row > .work-resume-check {
+  left: 1px;
+  padding: 0 11px;
+}
+.work-resume-row > .button {
+  right: 10px;
+  padding: 8px 10px;
+}
+.work-resume-row > .compact-work > summary {
+  padding-inline: 38px 98px;
+}
+.work-resume-row > .compact-work > summary strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.work-resume-row:has(> label input:checked) > .compact-work {
+  box-shadow: 0 0 0 1px var(--sage-dark);
+}
+.work-resume-item,
+.work-resume-tasks {
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--sage-dark);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.work-resume-tasks {
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  padding-top: 10px;
+}
+.work-resume-item .autonomous-work-detail,
+.work-resume-tasks .autonomous-work-detail {
+  margin: 10px 0 14px;
+}
+.work-resume-tasks .autonomous-work-detail label {
+  align-items: flex-start;
+  padding: 10px 0;
+}
+.work-resume-tasks .autonomous-work-detail input {
+  margin-top: 2px;
+}
+.work-resume-item small,
+.work-resume-tasks small {
+  display: block;
+}
+.work-resume-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .autonomous-work-card {
   min-width: 0;
   padding: 20px;
@@ -336,6 +435,7 @@
 .autonomous-work-review-confirm input {
   flex-shrink: 0;
   margin-top: 5px;
+  accent-color: var(--sage-dark);
 }
 .autonomous-work-review-confirm input:focus-visible {
   outline: 2px solid #7f9b6a;

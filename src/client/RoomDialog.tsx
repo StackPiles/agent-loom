@@ -157,8 +157,8 @@ export function RoomDialog({ room, onClose }: { room?: Room; onClose: () => void
         {autonomousWakeupsChanged && autonomousWakeups.mode === 'off' && (
           <p className="autonomous-work-notice">
             {t(
-              '保存すると、このルームの自律予約の仕事を一時停止します。再度有効にした後、続ける仕事を個別に再開してください。実行途中の操作には結果が残る場合があります。',
-              'Saving pauses autonomous work in this room. After enabling it again, resume the work you want to continue individually. An in-progress action may already have had effects.',
+              '保存すると、このルームの自律予約の仕事を一時停止します。再度有効にした後、継続中の仕事から再開するものを選んでください。実行途中の操作には結果が残る場合があります。',
+              'Saving pauses autonomous work in this room. After enabling it again, choose which items to resume in Ongoing work. An in-progress action may already have had effects.',
             )}
           </p>
         )}

@@ -11,16 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import type { Room } from '../shared/types';
-import type {
-  Wakeup,
-  WakeupOccurrence,
-  WorkCheckpoint,
-  WorkCompletionInput,
-  WorkItem,
-} from '../shared/work';
+import type { Wakeup, WakeupOccurrence, WorkCompletionInput, WorkItem } from '../shared/work';
 import { formatScheduleInstant, scheduleDescription } from '../shared/schedules';
 import { activeStatuses, dateLabel, statusLabel, useApp } from './context';
-import { Button, Field, IconButton, Modal } from './components';
+import { Button, IconButton, Modal } from './components';
+import { canResumeWork, useWorkResume, useWorkSelection } from './WorkResume';
 import { taskQueueDetail, taskSchedulingInfo } from './TaskScheduling';
 import { RoomDialog } from './RoomDialog';
 import { independentRetryPending, needsWorkAttention, WorkSummary } from './WorkSummary';
@@ -164,6 +159,7 @@ export function AutonomousWorkSection({
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   const settled = works.filter(isSettled);
   const current = works.filter((work) => !isSettled(work));
+  const selection = useWorkSelection(current);
   const groups = new Map<string, WorkItem[]>();
   for (const item of current) {
     const groupId = item.objectiveWorkId ?? item.id;
@@ -218,15 +214,19 @@ export function AutonomousWorkSection({
           })}
         </div>
       )}
+      {selection.toolbar}
       {current.length ? (
         <div className="autonomous-work-list">
           {Array.from(groups, ([id, items]) => {
             const root = works.find((w) => w.id === id && w.roomId === items[0].roomId);
-            const cards = items.map((work) => (
-              <WorkSummary key={work.id} work={work}>
-                <WorkCard work={work} />
-              </WorkSummary>
-            ));
+            const cards = items.map((work) =>
+              selection.row(
+                work,
+                <WorkSummary key={work.id} work={work}>
+                  <WorkCard work={work} />
+                </WorkSummary>,
+              ),
+            );
             return root?.objective ? (
               <section key={id} className="plan-group">
                 <strong>{root.objective.goal}</strong>
@@ -295,7 +295,7 @@ export function WorkCard({
   const { data, t, locale, mutate, navigate, connected, toast } = useApp();
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState('');
-  const [review, setReview] = useState(false);
+  const resume = useWorkResume();
   const [completionResult, setCompletionResult] = useState<WorkItem>();
   const [completionDialog, setCompletionDialog] = useState<WorkItem>();
   const [linkedWorkId, setLinkedWorkId] = useState<string>();
@@ -335,11 +335,11 @@ export function WorkCard({
       completed: t('完了', 'Completed'),
       cancelled: t('中止', 'Cancelled'),
     }[work.status];
-  const disabled = Boolean(busy) || connected === false || !room || Boolean(room.deletion);
+  const disabled =
+    Boolean(busy) || resume.busy || connected === false || !room || Boolean(room.deletion);
   async function perform(
-    action: 'pause' | 'resume' | 'stop' | 'complete',
+    action: 'pause' | 'stop' | 'complete',
     wakeup?: Wakeup,
-    checkpoint?: WorkCheckpoint,
     completion?: WorkCompletionInput,
     expectedWork = work,
   ) {
@@ -357,16 +357,12 @@ export function WorkCard({
           ? {
               baseRevision: expectedWork.revision,
               ...(completion ? { completion } : {}),
-              ...(checkpoint ? { checkpoint } : {}),
             }
-          : checkpoint
-            ? { checkpoint }
-            : undefined,
+          : undefined,
         wakeup
           ? t('起床予約を取り消しました', 'Wake-up cancelled')
           : {
               pause: t('仕事を一時停止しました', 'Work paused'),
-              resume: t('仕事を再開しました', 'Work resumed'),
               complete: undefined,
               stop: t('仕事を中止しました', 'Work cancelled'),
             }[action],
@@ -653,8 +649,8 @@ export function WorkCard({
           </ul>
           <p>
             {t(
-              '既に実行した送信・登録などの操作について、成立したかを確認してください。審査結果・他ボットの作業・ユーザー入力を待つ事項は「次回以降に確認すること」に記録します。失敗・中断したタスクの再開は、仕事の再開とは別に行います。',
-              'Verify whether already attempted submissions or other changes took effect. Use “Pending checks” for review decisions, teammate work, or user input you are waiting for. Failed or interrupted tasks must be resumed separately; resuming work does not retry them.',
+              '既に実行した送信・登録などの操作について、成立したかを確認してください。審査結果・他ボットの作業・ユーザー入力を待つ事項は「次回以降に確認すること」に記録します。',
+              'Verify whether already attempted submissions or other changes took effect. Use “Pending checks” for review decisions, teammate work, or user input you are waiting for.',
             )}
           </p>
         </div>
@@ -687,8 +683,8 @@ export function WorkCard({
       {work.status === 'blocked' && checkpoint.uncertainActions.length === 0 && (
         <p className="autonomous-work-notice">
           {t(
-            'ルームで前回のタスクの結果を確認してください。仕事の再開だけでは、失敗・中断したタスクを再実行しません。',
-            'Review the previous task’s results in the room. Resuming this work does not retry failed or interrupted tasks.',
+            '前回の実行結果を確認してください。失敗・中断したタスクは、再開時に選んだものだけを実行待ちに戻します。',
+            'Review the previous results. Only the failed or interrupted tasks you select will return to the queue.',
           )}
         </p>
       )}
@@ -838,15 +834,11 @@ export function WorkCard({
           ) : (
             <Button
               icon={Play}
-              disabled={
-                disabled || room?.paused || (room?.autonomousWakeups?.mode || 'off') === 'off'
-              }
-              busy={busy === 'resume'}
+              disabled={disabled || !canResumeWork(work, data)}
+              busy={resume.busy}
               onClick={() => {
-                if (checkpoint.uncertainActions.length) {
-                  setError('');
-                  setReview(true);
-                } else void perform('resume');
+                setError('');
+                resume.begin([work]);
               }}
             >
               {checkpoint.uncertainActions.length
@@ -898,18 +890,7 @@ export function WorkCard({
           {t('ルームで結果を見る', 'View results in room')}
         </Button>
       </div>
-      {review && (
-        <WorkReview
-          work={work}
-          disabled={disabled || room?.paused || (room?.autonomousWakeups?.mode || 'off') === 'off'}
-          busy={busy === 'resume'}
-          error={error}
-          onClose={() => setReview(false)}
-          onSubmit={async (checkpoint) => {
-            if (await perform('resume', undefined, checkpoint)) setReview(false);
-          }}
-        />
-      )}
+      {resume.feedback}
       {completionDialog?.completionReview && (
         <WorkCompletionReview
           key={`${completionDialog.completionReview.id}:${completionDialog.revision}`}
@@ -925,7 +906,7 @@ export function WorkCard({
             else setCompletionDialog(undefined);
           }}
           onSubmit={async (input) => {
-            await perform('complete', undefined, undefined, input, completionDialog);
+            await perform('complete', undefined, input, completionDialog);
           }}
         />
       )}
@@ -941,156 +922,6 @@ export function WorkCard({
         </Modal>
       )}
     </article>
-  );
-}
-
-function WorkReview({
-  work,
-  disabled,
-  busy,
-  error,
-  onClose,
-  onSubmit,
-}: {
-  work: WorkItem;
-  disabled: boolean | undefined;
-  busy: boolean;
-  error: string;
-  onClose: () => void;
-  onSubmit: (checkpoint: WorkCheckpoint) => Promise<void>;
-}) {
-  const { t } = useApp();
-  const [previous, setPrevious] = useState(work.checkpoint.summary);
-  const [result, setResult] = useState('');
-  const [nextStep, setNextStep] = useState(work.checkpoint.nextStep);
-  const [confirmed, setConfirmed] = useState(false);
-  const summary = [previous.trim(), `${t('確認結果：', 'Reviewed result: ')}${result.trim()}`]
-    .filter(Boolean)
-    .join('\n\n');
-  const tooLong = summary.length > 4000;
-  const valid = Boolean(result.trim() && nextStep.trim() && confirmed && !tooLong);
-  return (
-    <Modal
-      title={t('結果を確認して仕事を再開', 'Review outcomes and resume work')}
-      description={t(
-        '既に実行した操作が成立したかを確認し、続けてよいと判断した内容を記録してください。審査結果や他ボット・ユーザーの対応待ちは「次回以降に確認すること」で管理します。',
-        'Verify whether the attempted actions took effect, then record why this work can continue. Track pending review decisions, teammate work, and user input in “Pending checks”.',
-      )}
-      onClose={onClose}
-    >
-      <form
-        className="autonomous-work-review"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (disabled || !valid) return;
-          await onSubmit({
-            ...work.checkpoint,
-            summary,
-            nextStep: nextStep.trim(),
-            uncertainActions: [],
-          });
-        }}
-      >
-        <div className="autonomous-work-notice">
-          <strong>{t('確認する操作', 'Actions to review')}</strong>
-          <ul>
-            {work.checkpoint.uncertainActions.map((action, index) => (
-              <li key={index}>{action}</li>
-            ))}
-          </ul>
-        </div>
-        <details className="autonomous-work-detail" open={tooLong || undefined}>
-          <summary>
-            {t(
-              'これまでの状況（確認結果を追記します）',
-              'Previous state (your review is appended)',
-            )}
-          </summary>
-          <Field label={t('これまでの状況', 'Previous state')}>
-            <textarea
-              rows={3}
-              maxLength={4000}
-              value={previous}
-              disabled={busy}
-              onChange={(event) => setPrevious(event.target.value)}
-            />
-          </Field>
-          {work.checkpoint.completed && (
-            <p>
-              {t('完了したこと：', 'Done so far: ')}
-              {work.checkpoint.completed}
-            </p>
-          )}
-        </details>
-        <Field label={t('確認した結果', 'Reviewed result')}>
-          <textarea
-            autoFocus
-            rows={3}
-            required
-            maxLength={4000}
-            value={result}
-            disabled={busy}
-            onChange={(event) => setResult(event.target.value)}
-            placeholder={t(
-              '例：下書きが保存済みと確認したため、再作成せず確認から続ける。',
-              'e.g. Confirmed the draft was saved; continue by reviewing it without creating it again.',
-            )}
-          />
-        </Field>
-        <Field label={t('次に行うこと', 'Next step')}>
-          <textarea
-            rows={3}
-            required
-            maxLength={4000}
-            value={nextStep}
-            disabled={busy}
-            onChange={(event) => setNextStep(event.target.value)}
-          />
-        </Field>
-        {tooLong && (
-          <p className="form-error" role="alert">
-            {t(
-              'これまでの状況と確認結果を合わせて4,000文字以内にしてください。上の「これまでの状況」で整理できます。',
-              'Keep the previous state and review within 4,000 characters. You can shorten the previous state above.',
-            )}
-          </p>
-        )}
-        <label className="autonomous-work-review-confirm">
-          <input
-            type="checkbox"
-            required
-            checked={confirmed}
-            disabled={busy}
-            onChange={(event) => setConfirmed(event.target.checked)}
-          />
-          <span>
-            {t(
-              '上記すべての操作結果を確認し、仕事を続けてよいと判断しました。',
-              'I have verified all the outcomes above and confirmed this work can continue.',
-            )}
-          </span>
-        </label>
-        <p className="field-hint">
-          {t(
-            '確認待ちを解除し、今後の予約を有効にします。失敗・中断したタスクは、必要に応じてルームで個別に再開してください。',
-            'This clears the unresolved outcomes and allows future wake-ups. Resume any failed or interrupted task separately in the room if needed.',
-          )}
-        </p>
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <footer className="form-actions">
-          <Button type="button" onClick={onClose} disabled={busy}>
-            {t('キャンセル', 'Cancel')}
-          </Button>
-          <Button type="submit" variant="primary" disabled={disabled || !valid} busy={busy}>
-            {t('確認を記録して再開', 'Save review and resume')}
-          </Button>
-        </footer>
-      </form>
-    </Modal>
   );
 }
 
