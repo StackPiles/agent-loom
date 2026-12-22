@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Automation, Bot, Room, Task, TaskInput } from '../shared/types.js';
+import { isWorkResumeTask, type WorkResumeItem } from '../shared/work-resume.js';
 import type { MailDraft } from '../shared/mail-accounts.js';
 import {
   autonomousWakeupPolicy,
@@ -35,6 +36,7 @@ import {
   automaticTaskRecoveryAllowed,
   transientFailure,
   workTaskFailure,
+  type WorkResumeState,
 } from './work-task-recovery.js';
 
 const ACTIVE = new Set<Task['status']>([
@@ -1330,7 +1332,7 @@ export class WorkService {
     return updated;
   }
 
-  private assertResumable(work: WorkItem): void {
+  private assertResumable(work: WorkItem, wakeups = this.store.list<Wakeup>('wakeups')): void {
     const room = this.room(work.roomId);
     if (!['paused', 'blocked'].includes(work.status))
       problem('Only paused or blocked work can be resumed.');
@@ -1338,9 +1340,7 @@ export class WorkService {
     if (
       policy.mode === 'off' &&
       (!work.unscheduledOrigin ||
-        this.store
-          .list<Wakeup>('wakeups')
-          .some((w) => w.workId === work.id && w.status === 'scheduled'))
+        wakeups.some((w) => w.workId === work.id && w.status === 'scheduled'))
     )
       problem('Enable autonomous wake-ups in the room first.');
     if (room.paused) problem('Resume the room before resuming this work.');
@@ -1349,7 +1349,7 @@ export class WorkService {
     const creator = this.store.get<Bot>('bots', work.createdByBotId);
     if (!creator?.enabled || !room.botIds.includes(creator.id))
       problem('Enable this work’s creator and restore its room membership before resuming.');
-    for (const wake of this.store.list<Wakeup>('wakeups')) {
+    for (const wake of wakeups) {
       if (wake.workId !== work.id || wake.status !== 'scheduled') continue;
       if (wake.roomId !== room.id)
         problem(
@@ -1401,28 +1401,65 @@ export class WorkService {
       problem(
         'Review the unknown mail deliveries and explicitly provide a cleared checkpoint before resuming.',
       );
-    const reviewedAt = now();
     let updated: WorkItem;
     this.store.db.exec('BEGIN IMMEDIATE');
     try {
-      updated = this.patchWork(work, {
-        checkpoint: reviewedCheckpoint,
-        independentFailureIds: undefined,
-        status: 'active',
-        lastError: undefined,
-        finishedByTaskId: undefined,
-        reviewedAt,
-      });
-      for (const operation of operations)
-        this.store.patch<OperationRecord & { id: string }>('operations', operation.key, {
-          uncertainty: { ...operation.uncertainty!, reviewedAt },
-        });
+      updated = this.applyResume(work, reviewedCheckpoint, operations);
       this.store.db.exec('COMMIT');
     } catch (error) {
       this.store.db.exec('ROLLBACK');
       throw error;
     }
     this.host.changed();
+    return updated;
+  }
+
+  /** The caller requeues only these attempts in the same transaction. */
+  resumeSelected(item: WorkResumeItem, state: WorkResumeState): Task[] {
+    const work = required<WorkItem>(this.store, 'workItems', item.workId);
+    this.checkRevision(work.revision, item.baseRevision);
+    this.assertResumable(work, state.wakeups);
+    if (state.error) problem(state.error);
+    if (item.review?.receiptVersion !== state.evidence?.receiptVersion)
+      problem('Operation results changed. Review them again before resuming this work.');
+    const needsReview = work.checkpoint.uncertainActions.length || state.evidence;
+    if (needsReview && !item.review)
+      problem('Review the uncertain operations before resuming this work.');
+    if (!needsReview && item.review)
+      problem('This work has no uncertain operations to acknowledge.');
+
+    const tasks = (item.tasks ?? []).map(({ id, updatedAt }) => {
+      const task = required<Task>(this.store, 'tasks', id);
+      if (task.updatedAt !== updatedAt || !isWorkResumeTask(work, task, state.wakeups))
+        problem('The selected task changed or cannot be resumed with this work.');
+      return task;
+    });
+    const checkpoint = item.review
+      ? {
+          ...work.checkpoint,
+          summary: item.review.summary ?? work.checkpoint.summary,
+          nextStep: item.review.nextStep ?? work.checkpoint.nextStep,
+          uncertainActions: [],
+        }
+      : work.checkpoint;
+    this.applyResume(work, checkpoint, state.unreviewedMail);
+    return tasks;
+  }
+
+  private applyResume(work: WorkItem, checkpoint: WorkCheckpoint, operations: OperationRecord[]) {
+    const reviewedAt = now();
+    const updated = this.patchWork(work, {
+      checkpoint,
+      independentFailureIds: undefined,
+      status: 'active',
+      lastError: undefined,
+      finishedByTaskId: undefined,
+      reviewedAt,
+    });
+    for (const operation of operations)
+      this.store.patch<OperationRecord & { id: string }>('operations', operation.key, {
+        uncertainty: { ...operation.uncertainty!, reviewedAt },
+      });
     return updated;
   }
 

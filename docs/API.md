@@ -132,9 +132,33 @@ Read current records through `GET /api/state`. These authenticated POST routes u
 | `/api/work-items/:id/stop`     | None                                             | Mark work cancelled, cancel future reservations and stop associated queued/running tasks.                                                |
 | `/api/wakeups/:id/cancel`      | None                                             | Cancel only this reservation. Already admitted tasks are unaffected.                                                                     |
 
-Completed/cancelled work is terminal. Resume also validates an enabled current-room creator and each pending reservation's enabled author/target against the current room policy. Restore participants or cancel incompatible reservations before resuming; narrowing to self cannot admit a former teammate wake-up. Work resume permits future admission; it does not retry a failed/interrupted task. If appropriate after review, use that task's explicit resume route separately. The UI's uncertainty-review form records a reviewed result and next step and requires confirmation before clearing `uncertainActions`; a caller using the API is responsible for the same real-outcome review. Cancellation cannot undo external effects that already occurred. A bot cannot rearm the same owner-cancelled reservation.
+Completed/cancelled work is terminal. Resume also validates an enabled current-room creator and each pending reservation's enabled author/target against the current room policy. Restore participants or cancel incompatible reservations before resuming; narrowing to self cannot admit a former teammate wake-up. The single-item `:id/resume` route enables future work only. Use the batch route below to requeue specific tasks with their work. Cancellation cannot undo external effects that already occurred. A bot cannot rearm the same owner-cancelled reservation.
 
-A durable `send_mail` outcome of `MailDraft.status:'unknown'` adds a server-classified operation uncertainty marker and blocks its work with a draft/operation reference. Model prose cannot clear this marker. An unreviewed unknown send before work creation also prevents that task lineage from binding new work. Resuming marked work requires an explicitly supplied full checkpoint with `uncertainActions:[]` after real-outcome review; the server records the review on the matching operation markers. The mail draft remains unknown and is not resent. Definite preflight failures do not receive this classification; other failed tool records retain their existing exact-replay guards.
+A durable `send_mail` outcome of `MailDraft.status:'unknown'` adds a server-classified operation uncertainty marker and blocks its work with a draft/operation reference. Model prose cannot clear this marker. An unreviewed unknown send before work creation also prevents that task lineage from binding new work. After verifying delivery, supply the previewed `review.receiptVersion` to the batch route or a full checkpoint with `uncertainActions:[]` to `:id/resume`. The server records the review on the matching operation markers. The mail draft remains unknown and is not resent. Definite preflight failures do not receive this classification; other failed tool records retain their existing exact-replay guards.
+
+#### Resume selected work and tasks
+
+First call `POST /api/work-items/resume/preview` with `{workIds: string[]}` for up to 200 distinct work IDs. This read-only check returns `{reviews: [{workId, receiptVersion, operations}]}` for work with additional operation records requiring owner review. Each operation includes the tool name, task ID, timestamp and, where applicable, mail draft ID. No raw arguments or results are returned. Check these records together with the work's `checkpoint.uncertainActions`. Include the matching `receiptVersion` in `review` for each returned work. If the records change, preview them again.
+
+`POST /api/work-items/resume` accepts one to 200 distinct paused or blocked work items. Read the work revision and the task's exact `updatedAt` from the same state used for review. With no additional operation records, the following request resumes the first work alone and acknowledges the second work's uncertain outcomes while requeuing one of its tasks.
+
+```json
+{
+  "items": [
+    { "workId": "work_a", "baseRevision": 5 },
+    {
+      "workId": "work_b",
+      "baseRevision": 8,
+      "review": {},
+      "tasks": [{ "id": "task_b", "updatedAt": "2026-12-22T01:00:00.000Z" }]
+    }
+  ]
+}
+```
+
+- Supply `review` when the checkpoint or the preview identifies uncertain actions, after verifying **all** their outcomes. For checkpoint-only warnings, an empty object clears those actions and preserves the remaining checkpoint. Optional `summary` and `nextStep` fields replace just those values (up to 4,000 characters each).
+- Omit `tasks` or send an empty list for work alone. A request can contain up to 200 distinct tasks. Only current failed or interrupted attempts belonging to that work and room are eligible. Archived, deliberately stopped, superseded and previously reviewed attempts remain in history. A read-only automation reference does not establish work membership.
+- The response is `{results: [{workId, queuedTaskIds, error?}]}` in request order. Check each result even on HTTP 200. A stale revision, changed attempt, pending approval, in-flight operation or admission failure leaves that work and its selected tasks unchanged. Other work can succeed. Invalid request shapes and duplicate IDs reject the request before any changes. The existing request size limit applies.
 
 ### Completion review (v0.20.0)
 

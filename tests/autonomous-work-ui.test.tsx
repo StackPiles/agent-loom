@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import type { AppContextValue } from '../src/client/context';
 import type { Bot, Room, Snapshot, Task } from '../src/shared/types';
 import type { Wakeup, WorkItem } from '../src/shared/work';
+import type { WorkResumeEvidence } from '../src/shared/work-resume';
 import { DEFAULT_AUTONOMOUS_WAKEUP_POLICY } from '../src/shared/work';
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
@@ -36,8 +37,10 @@ Object.assign(globalThis, {
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
-  fetch: async () =>
-    new Response(JSON.stringify({ available: false, platform: 'linux', reason: 'headless' })),
+  fetch: async (url: string) =>
+    url === '/api/work-items/resume/preview'
+      ? Response.json({ reviews: receiptReviews })
+      : Response.json({ available: false, platform: 'linux', reason: 'headless' }),
 });
 Object.defineProperty(dom.window, 'matchMedia', {
   value: (query: string) => ({
@@ -206,9 +209,10 @@ function activeFixture(): Snapshot {
   return data;
 }
 let root: ReturnType<typeof createRoot> | undefined;
+let receiptReviews: WorkResumeEvidence[] = [];
 const mutations: { path: string; method?: string; body?: any }[] = [];
 const navigations: { view: string; roomId?: string }[] = [];
-let respond: (() => Promise<void>) | undefined;
+let respond: (() => Promise<unknown>) | undefined;
 async function mount(
   render: (data: Snapshot) => React.ReactNode,
   data = fixture(),
@@ -217,6 +221,7 @@ async function mount(
 ) {
   if (root) await act(async () => root!.unmount());
   mutations.length = 0;
+  receiptReviews = [];
   navigations.length = 0;
   respond = undefined;
   localStorage.clear();
@@ -235,7 +240,17 @@ async function mount(
     async signOut() {},
     async mutate<T>(path: string, method?: string, body?: unknown) {
       mutations.push({ path, method, body });
-      await respond?.();
+      const result = await respond?.();
+      if (result) return result as T;
+      if (path === '/work-items/resume') {
+        const { items } = body as { items: { workId: string; tasks?: { id: string }[] }[] };
+        return {
+          results: items.map(({ workId, tasks }) => ({
+            workId,
+            queuedTaskIds: tasks?.map((task) => task.id) ?? [],
+          })),
+        } as T;
+      }
       return { ...room, ...(body as object) } as T;
     },
   };
@@ -509,7 +524,11 @@ test('paused work explains review; resuming is blocked when the room, policy or 
     /failed or interrupted actions are not retried automatically/,
   );
   await click(button('Resume work'));
-  assert.equal(mutations.at(-1)?.path, '/work-items/work_research/resume');
+  assert.deepEqual(mutations.at(-1), {
+    path: '/work-items/resume',
+    method: 'POST',
+    body: { items: [{ workId: 'work_research', baseRevision: 1 }] },
+  });
   data.rooms[0].autonomousWakeups!.mode = 'off';
   await mount(() => <AutonomousWorkSection />, data);
   assert.equal(button('Resume work').disabled, true);
@@ -527,6 +546,140 @@ test('paused work explains review; resuming is blocked when the room, policy or 
     document.querySelector('.autonomous-work-status')?.textContent || '',
     /Awaiting resumption/,
   );
+});
+
+test('collapsed work selection scopes a single review and retries only the failed subset', async () => {
+  const data = activeFixture();
+  const first = data.workItems![0];
+  first.status = 'blocked';
+  first.checkpoint.uncertainActions = ['Check draft A.'];
+  first.checkpoint.summary = 'a'.repeat(4000);
+  first.checkpoint.nextStep = '';
+  const second = work('work_second');
+  second.name = 'Daily summary';
+  second.status = 'paused';
+  second.checkpoint.uncertainActions = ['Check draft B.'];
+  data.workItems!.push(
+    second,
+    work('running'),
+    { ...work('held'), roomId: 'room_other', status: 'paused' },
+    { ...work('done'), status: 'completed' },
+  );
+  data.tasks = [
+    { ...task(), status: 'failed' },
+    { ...task(), id: 'other', workId: second.id, status: 'interrupted' },
+    { ...task(), id: 'manual', status: 'stopped' },
+    { ...task(), id: 'archived', status: 'failed', archivedAt: now },
+    { ...task(), id: 'foreign', status: 'failed', roomId: 'room_other' },
+    { ...task(), id: 'reference', status: 'failed', workId: undefined, contextWorkId: first.id },
+  ];
+  await mount(() => <AutonomousWorkSection />, data);
+  const all = document.querySelector<HTMLInputElement>('.work-resume-bar input')!;
+  assert.equal(button('Resume selected (0)').disabled, true);
+  assert.equal(document.querySelectorAll('.work-resume-row').length, 2);
+  await click(document.querySelector<HTMLInputElement>('.work-resume-row input')!);
+  assert.equal(all.indeterminate, true);
+  await click(all);
+  assert.equal(all.checked, true);
+  await click(button('Resume selected (2)'));
+  assert.equal(document.querySelector('.compact-work[open]'), null);
+  assert.equal(mutations.length, 0);
+  const form = document.querySelector<HTMLFormElement>('.autonomous-work-review')!;
+  assert.match(form.textContent!, /Check draft A/);
+  assert.match(form.textContent!, /Check draft B/);
+  assert.equal(form.querySelectorAll('.autonomous-work-review-confirm input').length, 1);
+  const tasks = form.querySelectorAll<HTMLInputElement>('.work-resume-tasks input');
+  assert.equal(tasks.length, 3);
+  assert.equal(tasks[0].checked, false);
+  await click(tasks[0]);
+  await click(tasks[1]);
+  assert.equal(tasks[0].indeterminate, true);
+  assert.equal(button('Save review and resume').disabled, true);
+  await click(form.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
+  respond = async () => ({
+    results: [
+      { workId: first.id, queuedTaskIds: [] },
+      { workId: second.id, queuedTaskIds: [], error: 'The queue is full.' },
+    ],
+  });
+  await click(button('Save review and resume'));
+  const remaining = {
+    workId: second.id,
+    baseRevision: 1,
+    review: {},
+    tasks: [{ id: 'other', updatedAt: now }],
+  };
+  assert.deepEqual(mutations[0], {
+    path: '/work-items/resume',
+    method: 'POST',
+    body: { items: [{ workId: first.id, baseRevision: 1, review: {} }, remaining] },
+  });
+  assert.match(form.querySelector('[role="alert"]')!.textContent!, /Daily summary.*queue is full/);
+  assert.doesNotMatch(form.textContent!, /Check draft A/);
+  assert.equal(button('Resume selected (1)').disabled, false);
+  respond = undefined;
+  await click(button('Save review and resume'));
+  assert.deepEqual(mutations[1].body, { items: [remaining] });
+  assert.equal(document.querySelector('dialog'), null);
+  assert.equal(button('Resume selected (0)').disabled, true);
+});
+
+test('quick resume does not open a work card or include tasks that failed after review opened', async () => {
+  const data = activeFixture();
+  data.workItems![0].status = 'blocked';
+  data.tasks = [{ ...task(), status: 'interrupted' }];
+  await mount(() => <AutonomousWorkSection />, data);
+  await click(document.querySelector<HTMLButtonElement>('.work-resume-row > button')!);
+  assert.equal(document.querySelector('.compact-work[open]'), null);
+  assert.equal(document.querySelector('.autonomous-work-review-confirm'), null);
+  data.tasks.push({ ...task(), id: 'late', status: 'failed' });
+  await click(document.querySelector<HTMLInputElement>('.work-resume-tasks input')!);
+  await click(
+    document.querySelector<HTMLButtonElement>('.autonomous-work-review button[type="submit"]')!,
+  );
+  assert.deepEqual(mutations[0].body, {
+    items: [
+      { workId: 'work_research', baseRevision: 1, tasks: [{ id: 'task_active', updatedAt: now }] },
+    ],
+  });
+});
+
+test('an unresolved tool receipt prompts for review even without a checkpoint warning', async () => {
+  const data = activeFixture();
+  data.workItems![0].status = 'paused';
+  await mount(() => <AutonomousWorkSection />, data);
+  receiptReviews = [
+    {
+      workId: 'work_research',
+      receiptVersion: 'receipt-a',
+      operations: [
+        { taskId: 'task_hidden', toolName: 'send_mail', draftId: 'draft_b', updatedAt: now },
+      ],
+    },
+  ];
+  await click(button('Resume work'));
+  const form = document.querySelector<HTMLFormElement>('.autonomous-work-review')!;
+  assert.match(form.textContent!, /send_mail.*draft_b.*task_hidden/);
+  assert.equal(button('Save review and resume').disabled, true);
+  assert.equal(mutations.length, 0);
+  await click(form.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
+  await click(button('Save review and resume'));
+  assert.deepEqual(mutations[0].body, {
+    items: [{ workId: 'work_research', baseRevision: 1, review: { receiptVersion: 'receipt-a' } }],
+  });
+});
+
+test('a changed work revision cannot use a confirmation from an older review', async () => {
+  const data = activeFixture();
+  data.workItems![0].status = 'blocked';
+  data.workItems![0].checkpoint.uncertainActions = ['First attempt'];
+  await mount(() => <AutonomousWorkSection />, data);
+  await click(button('Review and resume'));
+  data.workItems = [{ ...data.workItems![0], revision: 2 }];
+  await click(document.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
+  assert.match(document.querySelector('[role="alert"]')!.textContent!, /reselect/);
+  assert.equal(button('Save review and resume').disabled, true);
+  assert.equal(mutations.length, 0);
 });
 
 test('uncertain action review preserves pending checks; failed saves keep the review draft', async () => {
@@ -562,18 +715,21 @@ test('uncertain action review preserves pending checks; failed saves keep the re
   });
   assert.equal(mutations.length, 1);
   assert.deepEqual(mutations[0], {
-    path: '/work-items/work_research/resume',
+    path: '/work-items/resume',
     method: 'POST',
     body: {
-      checkpoint: {
-        ...original,
-        summary: `${original.summary}\n\nReviewed result: Verified the saved draft; do not recreate it.`,
-        nextStep: 'Review the saved draft.',
-        uncertainActions: [],
-      },
+      items: [
+        {
+          workId: 'work_research',
+          baseRevision: 1,
+          review: {
+            summary: `${original.summary}\n\nReviewed result: Verified the saved draft; do not recreate it.`,
+            nextStep: 'Review the saved draft.',
+          },
+        },
+      ],
     },
   });
-  assert.deepEqual(mutations[0].body.checkpoint.pendingChecks, original.pendingChecks);
   assert.equal(submit.disabled, true);
   assert.equal(field<HTMLTextAreaElement>('Reviewed result').disabled, true);
   await act(async () => fail(new Error('Review could not be saved.')));

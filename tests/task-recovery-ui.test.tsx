@@ -30,6 +30,10 @@ for (const name of [
   });
 Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
+  fetch: async (url: string) => {
+    assert.equal(url, '/api/work-items/resume/preview');
+    return Response.json({ reviews: [] });
+  },
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -242,6 +246,7 @@ async function mount(
     async signOut() {},
     async mutate<T>(path: string, method?: string, body?: unknown) {
       mutations.push({ path, method, body });
+      if (path === '/work-items/resume') return { results: [{ workId, queuedTaskIds: [] }] } as T;
       return {} as T;
     },
   };
@@ -440,8 +445,12 @@ test('resuming the linked work never silently resumes the failed task', async ()
   await mount();
   let details = await openDetails();
   await click(namedButton('仕事を再開', details));
+  const form = document.querySelector<HTMLFormElement>('form.autonomous-work-review')!;
+  assert.equal(form.querySelector<HTMLInputElement>('.work-resume-tasks input')!.checked, false);
+  assert.equal(mutations.length, 0);
+  await click(namedButton('再開する', form));
   assert.deepEqual(mutations, [
-    { path: `/work-items/${workId}/resume`, method: 'POST', body: undefined },
+    { path: '/work-items/resume', method: 'POST', body: { items: [{ workId, baseRevision: 3 }] } },
   ]);
   assert.equal(
     details.querySelector('[data-task-resume-action]'),
@@ -457,7 +466,7 @@ test('resuming the linked work never silently resumes the failed task', async ()
   await click(button(`[data-task-resume-action="${taskId}"]`, details));
   assert.deepEqual(
     mutations.map(({ path }) => path),
-    [`/work-items/${workId}/resume`, `/tasks/${taskId}/resume`],
+    ['/work-items/resume', `/tasks/${taskId}/resume`],
   );
 });
 
@@ -478,10 +487,20 @@ test('linked uncertainty uses the existing work review and preserves its pending
   await click(review.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
   await click(namedButton('確認を記録して再開', review));
   assert.equal(mutations.length, 1);
-  assert.equal(mutations[0].path, `/work-items/${workId}/resume`);
-  const body = mutations[0].body as { checkpoint: WorkItem['checkpoint'] };
-  assert.deepEqual(body.checkpoint.uncertainActions, []);
-  assert.deepEqual(body.checkpoint.pendingChecks, data.workItems![0].checkpoint.pendingChecks);
+  assert.equal(mutations[0].path, '/work-items/resume');
+  assert.deepEqual(mutations[0].body, {
+    items: [
+      {
+        workId,
+        baseRevision: 3,
+        review: {
+          summary:
+            'CURRENT_WORK_STATE\n\n確認結果：The recorded submission receipt confirms acceptance.',
+          nextStep: 'Inspect its later review result.',
+        },
+      },
+    ],
+  });
   assert.ok(document.querySelector(`[data-task-details="${taskId}"]`));
   assert.equal(document.querySelector('form.autonomous-work-review'), null);
   assert.equal(

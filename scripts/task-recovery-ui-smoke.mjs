@@ -209,7 +209,7 @@ export async function checkTaskRecovery({ instance, page, origin, artifactDir, r
   const resumeWork = async (scope, label) => {
     const response = page.waitForResponse(
       (response) =>
-        response.url() === `${origin}/api/work-items/${workId}/resume` &&
+        response.url() === `${origin}/api/work-items/resume` &&
         response.request().method() === 'POST',
     );
     await click(scope, label);
@@ -326,7 +326,12 @@ export async function checkTaskRecovery({ instance, page, origin, artifactDir, r
     await openDetails(runAction);
     assert.equal(await page.$(taskResume), null, 'blocked work has no task-resume control');
     await capture('task-recovery-desktop-1416x900', details, prompt);
-    await resumeWork(card, '仕事を再開');
+    await click(card, '仕事を再開');
+    const withTasks = `${review} .work-resume-tasks input`;
+    await page.waitForSelector(withTasks, { visible: true });
+    assert.equal(await page.$eval(withTasks, (node) => node.checked), false);
+    await resumeWork(review, '再開する');
+    await page.waitForSelector(review, { hidden: true });
     assertTaskUnchanged(task);
     await page.keyboard.press('Escape');
     await page.waitForSelector(details, { hidden: true });
@@ -354,9 +359,11 @@ export async function checkTaskRecovery({ instance, page, origin, artifactDir, r
     await click(card, '確認して再開');
     await page.waitForSelector(review, { visible: true });
     assert.equal(await page.$$eval('dialog[open]', (elements) => elements.length), 2);
-    // The previous-state label lives in a closed details element. Capture the
-    // first required textarea: the visible field for the newly reviewed result.
-    await capture('task-recovery-review-mobile-390x844', review, `${review} textarea[required]`);
+    await capture(
+      'task-recovery-review-mobile-390x844',
+      review,
+      `${review} .autonomous-work-review-confirm input`,
+    );
     await page.keyboard.press('Escape');
     await page.waitForSelector(review, { hidden: true });
     assert.equal(await page.$$eval('dialog[open]', (elements) => elements.length), 1);
@@ -429,7 +436,7 @@ export async function checkTaskRecovery({ instance, page, origin, artifactDir, r
       'run and room-activity actions open only the task’s work with its original instruction and current checkpoint',
       'desktop and 390px mobile instructions, work state and nested outcome review remain within horizontal bounds',
       'Escape closes only the nested review, restores focus, and room-results navigation closes task details',
-      'simple work resume and explicit outcome review never send a task-resume request or replay the stopped task',
+      'leaving the task option unchecked resumes the work without replaying the failed task',
       'paused, completed, cancelled, missing and mismatched work do not expose a stale task-resume action',
     );
     report.checks.push(...report.taskRecovery.checks);

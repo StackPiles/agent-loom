@@ -608,6 +608,34 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext) {
     const input = workCompletionRequestSchema.parse(req.body ?? {});
     return controller.work.completeWork(req.params.id, input);
   });
+  app.post('/api/work-items/resume/preview', async (req) => {
+    const { workIds } = z.strictObject({ workIds: z.array(short).min(1).max(200) }).parse(req.body);
+    if (new Set(workIds).size !== workIds.length) problem('Select each work item only once.');
+    return { reviews: controller.previewWorkResume(workIds) };
+  });
+  app.post('/api/work-items/resume', async (req) => {
+    const note = z.string().trim().max(4000).optional();
+    const item = z.strictObject({
+      workId: short,
+      baseRevision: z.number().int().positive(),
+      review: z
+        .strictObject({ summary: note, nextStep: note, receiptVersion: short.optional() })
+        .optional(),
+      tasks: z
+        .array(z.strictObject({ id: short, updatedAt: z.string().datetime({ offset: true }) }))
+        .max(200)
+        .optional(),
+    });
+    const { items } = z.strictObject({ items: z.array(item).min(1).max(200) }).parse(req.body);
+    const taskIds = items.flatMap((item) => item.tasks?.map((task) => task.id) ?? []);
+    if (taskIds.length > 200) problem('Select at most 200 tasks at a time.');
+    if (
+      new Set(items.map((item) => item.workId)).size !== items.length ||
+      new Set(taskIds).size !== taskIds.length
+    )
+      problem('Select each work item and task only once.');
+    return { results: controller.resumeWorkItems(items) };
+  });
   app.post<{ Params: { id: string } }>('/api/work-items/:id/resume', async (req) => {
     const input = z
       .object({ checkpoint: workCheckpointSchema.optional() })

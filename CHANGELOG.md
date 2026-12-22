@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.0 — 2026-12-22
+
+- Resume one or more paused or blocked items directly from **Automations → Ongoing work**. Review uncertain outcomes together, with optional notes.
+- Select related failed or interrupted tasks to return them to the queue with their work. If a selected task cannot resume, its work stays on hold and other selected work can proceed.
+
 ## 0.28.0 — 2026-12-21
 
 - Add **Settings → Permissions → Auto-approve all actions**. This opt-in setting automatically approves new bot requests in every room. Existing approval cards, explicit denials and disabled tools keep their current behavior.
