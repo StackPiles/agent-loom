@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.30.0 — 2026-12-28
+
+- Limit shell command memory on Linux with systemd user scopes. Configure a disk-backed temporary directory for commands and a shared memory ceiling for parallel commands. See [memory settings](docs/MEMORY.md#shell-command-memory-on-linux).
+- Resume work and release reservation holds without typing a comment. Review uncertain outcomes with one checkbox and keep the saved progress and next step.
+
 ## 0.29.0 — 2026-12-22
 
 - Resume one or more paused or blocked items directly from **Automations → Ongoing work**. Review uncertain outcomes together, with optional notes.

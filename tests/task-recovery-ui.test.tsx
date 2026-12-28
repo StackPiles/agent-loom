@@ -290,20 +290,6 @@ async function openDetails() {
   assert.ok(details, 'The details belong to the selected task');
   return details;
 }
-async function inputField(label: string, value: string, scope: ParentNode = document) {
-  const wrapper = [...scope.querySelectorAll('label.field')].find(
-    (item) => item.querySelector('.field-label')?.textContent === label,
-  );
-  const input = wrapper?.querySelector<HTMLTextAreaElement>('textarea');
-  assert.ok(input, `Missing textarea ${label}`);
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(
-      input,
-      value,
-    );
-    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  });
-}
 after(async () => {
   if (root) await act(async () => root!.unmount());
   dom.window.close();
@@ -481,11 +467,11 @@ test('linked uncertainty uses the existing work review and preserves its pending
   const review = document.querySelector<HTMLFormElement>('form.autonomous-work-review');
   assert.ok(review, 'Use the existing outcome review form');
   assert.equal(document.querySelectorAll('dialog').length, 2);
-  assert.equal(namedButton('確認を記録して再開', review).disabled, true);
-  await inputField('確認した結果', 'The recorded submission receipt confirms acceptance.', review);
-  await inputField('次に行うこと', 'Inspect its later review result.', review);
+  assert.equal(namedButton('確認して再開', review).disabled, true);
+  assert.equal(review.querySelector('textarea, input[type="text"]'), null);
+  assert.match(review.textContent!, /CURRENT_WORK_STATE/);
   await click(review.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
-  await click(namedButton('確認を記録して再開', review));
+  await click(namedButton('確認して再開', review));
   assert.equal(mutations.length, 1);
   assert.equal(mutations[0].path, '/work-items/resume');
   assert.deepEqual(mutations[0].body, {
@@ -493,11 +479,7 @@ test('linked uncertainty uses the existing work review and preserves its pending
       {
         workId,
         baseRevision: 3,
-        review: {
-          summary:
-            'CURRENT_WORK_STATE\n\n確認結果：The recorded submission receipt confirms acceptance.',
-          nextStep: 'Inspect its later review result.',
-        },
+        review: {},
       },
     ],
   });

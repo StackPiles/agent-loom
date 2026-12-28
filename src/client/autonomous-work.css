@@ -421,8 +421,10 @@
 .autonomous-work-review > .autonomous-work-detail {
   margin-bottom: 18px;
 }
-.autonomous-work-review .autonomous-work-detail .field {
-  margin-top: 10px;
+.work-resume-item .autonomous-work-detail p {
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--sage-dark);
 }
 .autonomous-work-review-confirm {
   display: flex;

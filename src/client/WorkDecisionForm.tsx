@@ -128,9 +128,10 @@ export function WorkDecisionForm({
           .sort()
           .join(','));
   const instructionRequired = action === 'guide' || action === 'replace';
+  const decisionReason = action === 'release' ? changeLabel(action, locale) : reason.trim();
   const calendar = schedule && previewSchedule(schedule, true, undefined, Date.now(), locale);
   const eligible =
-    !!reason.trim() &&
+    !!decisionReason &&
     !needsGroup &&
     (!instructionRequired || !!instruction.trim()) &&
     (clear ? !!groupRule : whole || choices.length > 0) &&
@@ -138,7 +139,7 @@ export function WorkDecisionForm({
   const change = (): WorkChange => {
     const base = {
       baseVersion: snapshot.version,
-      reason: reason.trim(),
+      reason: decisionReason,
       targets: choices.map(({ id, revision }) => ({ id, revision })),
     };
     if (action === 'guide') return { ...base, action, instruction: instruction.trim() };
@@ -221,7 +222,7 @@ export function WorkDecisionForm({
             <strong>{changeLabel(action, locale)}</strong>
             {'instruction' in confirmation.change && <p>{confirmation.change.instruction}</p>}
             {calendar?.schedule && <p>{scheduleDescription(calendar.schedule, locale)}</p>}
-            <p>{reason}</p>
+            {action !== 'release' && <p>{confirmation.change.reason}</p>}
           </div>
           {clear ? (
             <p>
@@ -465,15 +466,17 @@ export function WorkDecisionForm({
                 )}
               </>
             )}
-          <Field label={t('変更の理由', 'Reason for the change')}>
-            <textarea
-              rows={2}
-              value={reason}
-              required
-              maxLength={2000}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </Field>
+          {action !== 'release' && (
+            <Field label={t('変更の理由', 'Reason for the change')}>
+              <textarea
+                rows={2}
+                value={reason}
+                required
+                maxLength={2000}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </Field>
+          )}
           <div className="plan-actions">
             <Button
               type="submit"

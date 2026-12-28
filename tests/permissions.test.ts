@@ -151,6 +151,37 @@ test('switching to Deny during an automatic assessment prevents the operation', 
   );
 });
 
+test('run_command guides the model to bound scan memory, output and temporary storage', async (t) => {
+  const { tools } = await fixture(t);
+  const command = tools.definitions.find((tool) => tool.name === 'run_command');
+  assert.ok(command);
+  assert.match(command.description, /recursive scans.*stream.*line.*fixed-size chunks/i);
+  assert.match(command.description, /stdout and stderr.*64,000 bytes/i);
+  assert.match(command.description, /backups on disk.*TMPDIR.*RAM-backed \/tmp/i);
+});
+
+test(
+  'a killed shell leaves a failed receipt, blocks blind replay and keeps Loom responsive',
+  { skip: process.platform !== 'linux' || process.env.LOOM_TEST_SYSTEMD !== '1' },
+  async (t) => {
+    const f = await fixture(t);
+    const original = process.env.LOOM_COMMAND_MEMORY_MB;
+    process.env.LOOM_COMMAND_MEMORY_MB = '64';
+    t.after(() => {
+      if (original === undefined) delete process.env.LOOM_COMMAND_MEMORY_MB;
+      else process.env.LOOM_COMMAND_MEMORY_MB = original;
+    });
+    const args = { command: 'python3 -c "x=bytearray(128*1024*1024)"' };
+    const failed = assert.rejects(f.tools.invoke('run_command', args), /possible 64 MiB/);
+    f.controller.decideApproval((await pending(f)).id, true);
+    await failed;
+    const [key] = f.context.operationKeys;
+    assert.equal(f.controller.getOperation(key)?.status, 'failed');
+    await assert.rejects(f.tools.invoke('run_command', args), /uncertain or failed/);
+    assert.equal((await f.app.inject({ method: 'GET', url: '/api/health' })).statusCode, 200);
+  },
+);
+
 test('automatic workspace inspections never turn shell syntax into a blanket grant', async (t) => {
   const f = await fixture(t);
   assert.match(await f.tools.invoke('run_command', { command: 'pwd' }), /no shell execution/);

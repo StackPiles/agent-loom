@@ -9,14 +9,13 @@ import {
   type WorkResumeResult,
 } from '../shared/work-resume';
 import { api } from './api';
-import { Button, Field, Modal } from './components';
+import { Button, Modal } from './components';
 import { dateLabel, useApp } from './context';
 
 type Target = { work: WorkItem; tasks: Task[]; evidence?: WorkResumeEvidence };
 function needsConfirmation({ work, evidence }: Target) {
   return Boolean(evidence || work.checkpoint.uncertainActions.length);
 }
-type ReviewDraft = { previous: string; result: string; nextStep: string };
 
 export function canResumeWork(work: WorkItem, data: Snapshot) {
   if (work.status !== 'paused' && work.status !== 'blocked') return false;
@@ -30,7 +29,7 @@ export function canResumeWork(work: WorkItem, data: Snapshot) {
 }
 
 // Keep each work and its tasks in the same request. Bound large selections by
-// the server's count and body limits, even with long multilingual review notes.
+// the server's count and request size limits.
 function* batches(items: WorkResumeItem[]) {
   let batch: WorkResumeItem[] = [];
   let bytes = 0;
@@ -329,7 +328,6 @@ function WorkResumeDialog({
 }) {
   const { data, connected, t, locale } = useApp();
   const [confirmed, setConfirmed] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
   const [selected, setSelected] = useState(new Set<string>());
   const needsReview = targets.some(needsConfirmation);
   const tasks = targets.flatMap((target) => target.tasks);
@@ -339,26 +337,12 @@ function WorkResumeDialog({
     const { work, tasks, evidence } = target;
     const item: WorkResumeItem = { workId: work.id, baseRevision: work.revision };
     if (needsConfirmation(target)) {
-      const draft = drafts[work.id];
       item.review = evidence ? { receiptVersion: evidence.receiptVersion } : {};
-      if (draft) {
-        const comment = draft.result.trim();
-        const summary = [
-          draft.previous.trim(),
-          comment && t(`確認結果：${comment}`, `Reviewed result: ${comment}`),
-        ]
-          .filter(Boolean)
-          .join('\n\n');
-        if (comment || draft.previous !== work.checkpoint.summary) item.review.summary = summary;
-        if (draft.nextStep !== work.checkpoint.nextStep)
-          item.review.nextStep = draft.nextStep.trim();
-      }
     }
     const attempts = tasks.filter((task) => selected.has(task.id));
     if (attempts.length) item.tasks = attempts.map(({ id, updatedAt }) => ({ id, updatedAt }));
     return item;
   });
-  const tooLong = (item: WorkResumeItem) => (item.review?.summary?.length ?? 0) > 4000;
   const stale = targets.filter(({ work }) => {
     const current = data.workItems?.find((item) => item.id === work.id);
     return !current || current.revision !== work.revision || !canResumeWork(current, data);
@@ -368,7 +352,6 @@ function WorkResumeDialog({
     stale.length === targets.length ||
     connected === false ||
     (needsReview && !confirmed) ||
-    items.some(tooLong) ||
     selectedCount > 200;
   return (
     <Modal
@@ -401,69 +384,6 @@ function WorkResumeDialog({
       >
         {targets.map(({ work, evidence }, index) => {
           const cp = work.checkpoint;
-          const draft = drafts[work.id] ?? {
-            previous: cp.summary,
-            nextStep: cp.nextStep,
-            result: '',
-          };
-          const change = (patch: Partial<ReviewDraft>) =>
-            setDrafts({ ...drafts, [work.id]: { ...draft, ...patch } });
-          const overflow = tooLong(items[index]);
-          const fields = (
-            <>
-              <details className="autonomous-work-detail" open={overflow || undefined}>
-                <summary>{t('これまでの状況', 'Previous state')}</summary>
-                <Field label={t('これまでの状況', 'Previous state')}>
-                  <textarea
-                    rows={3}
-                    maxLength={4000}
-                    value={draft.previous}
-                    disabled={busy}
-                    onChange={(event) => change({ previous: event.target.value })}
-                  />
-                </Field>
-                {cp.completed && (
-                  <p>
-                    {t('完了したこと：', 'Done so far: ')}
-                    {cp.completed}
-                  </p>
-                )}
-              </details>
-              <Field
-                label={t('確認した結果', 'Reviewed result')}
-                hint={t('任意。空欄でも再開できます。', 'Optional. You can leave this blank.')}
-              >
-                <textarea
-                  rows={2}
-                  maxLength={4000}
-                  value={draft.result}
-                  disabled={busy}
-                  onChange={(event) => change({ result: event.target.value })}
-                  placeholder={t(
-                    '例：保存済みの下書きから続ける。',
-                    'e.g. Continue from the saved draft.',
-                  )}
-                />
-              </Field>
-              <Field label={t('次に行うこと', 'Next step')}>
-                <textarea
-                  rows={2}
-                  maxLength={4000}
-                  value={draft.nextStep}
-                  disabled={busy}
-                  onChange={(event) => change({ nextStep: event.target.value })}
-                />
-              </Field>
-              {overflow && (
-                <p className="form-error" role="alert">
-                  {t(
-                    'これまでの状況と確認結果を合わせて4,000文字以内にしてください。',
-                    'Keep the previous state and review within 4,000 characters.',
-                  )}
-                </p>
-              )}
-            </>
-          );
           return (
             <section className="work-resume-item" key={work.id}>
               <strong>{work.name}</strong> · #
@@ -492,18 +412,25 @@ function WorkResumeDialog({
                       ))}
                     </ul>
                   </div>
-                  {multiple ? (
-                    <details className="autonomous-work-detail" open={overflow || undefined}>
-                      <summary>
-                        {t(
-                          '確認結果を記入・次の行動を編集（任意）',
-                          'Add a note or edit the next step (optional)',
-                        )}
-                      </summary>
-                      {fields}
+                  {(cp.summary || cp.completed || cp.nextStep) && (
+                    <details className="autonomous-work-detail">
+                      <summary>{t('これまでの状況と次の作業', 'Progress and next step')}</summary>
+                      {cp.summary && <p>{cp.summary}</p>}
+                      {cp.completed && (
+                        <p>
+                          <strong>{t('完了したこと', 'Completed')}</strong>
+                          <br />
+                          {cp.completed}
+                        </p>
+                      )}
+                      {cp.nextStep && (
+                        <p>
+                          <strong>{t('次に行うこと', 'Next step')}</strong>
+                          <br />
+                          {cp.nextStep}
+                        </p>
+                      )}
                     </details>
-                  ) : (
-                    fields
                   )}
                 </>
               )}
@@ -606,9 +533,7 @@ function WorkResumeDialog({
             {t('キャンセル', 'Cancel')}
           </Button>
           <Button type="submit" variant="primary" busy={busy} disabled={disabled}>
-            {needsReview
-              ? t('確認を記録して再開', 'Save review and resume')
-              : t('再開する', 'Resume')}
+            {needsReview ? t('確認して再開', 'Confirm and resume') : t('再開する', 'Resume')}
           </Button>
         </footer>
       </form>

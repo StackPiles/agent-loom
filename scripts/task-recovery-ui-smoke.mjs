@@ -217,26 +217,6 @@ export async function checkTaskRecovery({ instance, page, origin, artifactDir, r
     await page.waitForSelector(taskResume, { visible: true });
     assert.equal(store.get('workItems', workId).status, 'active');
   };
-  const setReviewField = async (label, value) => {
-    const handle = await page.evaluateHandle((label) => {
-      const field = [...document.querySelectorAll('.autonomous-work-review label.field')].find(
-        (element) => element.querySelector('.field-label')?.textContent === label,
-      );
-      return field?.querySelector('textarea');
-    }, label);
-    const field = handle.asElement();
-    assert.ok(field, `Missing review field: ${label}`);
-    try {
-      await field.click();
-      await page.keyboard.down('Control');
-      await page.keyboard.press('KeyA');
-      await page.keyboard.up('Control');
-      await page.keyboard.sendCharacter(value);
-    } finally {
-      await handle.dispose();
-    }
-  };
-
   page.on('request', recordRequest);
   try {
     store.put('rooms', {
@@ -382,18 +362,18 @@ export async function checkTaskRecovery({ instance, page, origin, artifactDir, r
     await page.waitForSelector(review, { visible: true });
     const submit = `${review} button[type="submit"]`;
     assert.equal(await page.$eval(submit, (element) => element.disabled), true);
-    await setReviewField('確認した結果', '公開設定は保存済みでした。追加の送信は必要ありません。');
-    await setReviewField('次に行うこと', '公開審査の結果だけを確認します。');
-    assert.equal(await page.$eval(submit, (element) => element.disabled), true);
+    assert.equal(await page.$(`${review} textarea, ${review} input[type="text"]`), null);
+    const previous = store.get('workItems', workId).checkpoint;
     await page.click(`${review} .autonomous-work-review-confirm input`);
-    await resumeWork(review, '確認を記録して再開');
+    await resumeWork(review, '確認して再開');
     await page.waitForSelector(review, { hidden: true });
     assert.equal(await page.$$eval('dialog[open]', (elements) => elements.length), 1);
     assertTaskUnchanged(task);
     const reviewed = store.get('workItems', workId);
     assert.deepEqual(reviewed.checkpoint.uncertainActions, []);
     assert.deepEqual(reviewed.checkpoint.pendingChecks, pendingChecks);
-    assert.ok(reviewed.checkpoint.summary.startsWith(currentSummary));
+    assert.equal(reviewed.checkpoint.summary, currentSummary);
+    assert.equal(reviewed.checkpoint.nextStep, previous.nextStep);
     assert.equal(await page.$eval(prompt, (element) => element.textContent), originalPrompt);
 
     // A live snapshot change must not leave a stale task-resume action behind.

@@ -164,7 +164,7 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
       await element.dispose();
     }
   };
-  const setField = async (label, value, scope = '.autonomous-work-review') => {
+  const setField = async (label, value, scope = '.autonomous-work-completion-review') => {
     const handle = await page.evaluateHandle(
       (label, scope) => {
         const field = [...document.querySelectorAll(`${scope} label.field`)].find(
@@ -518,22 +518,13 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
   const review = '.autonomous-work-review';
   const submit = `${review} button[type="submit"]`;
   assert.equal(await page.$eval(submit, (element) => element.disabled), true);
-  await setField(
-    '確認した結果',
-    '保存済みの下書きを確認しました。再作成せず、内容の確認から続けます。',
-  );
-  await setField('次に行うこと', '保存済みの下書きと一次資料を比較します。');
-  assert.equal(
-    await page.$eval(submit, (element) => element.disabled),
-    true,
-    'outcome confirmation is explicit',
-  );
+  assert.equal(await page.$(`${review} textarea, ${review} input[type="text"]`), null);
   await page.click(`${review} .autonomous-work-review-confirm input`);
   assert.equal(await page.$eval(submit, (element) => element.disabled), false);
   await capture(review, 'autonomous-review-mobile-390x844', submit);
 
-  // One synthetic HTTP rejection verifies that the modal retains its review
-  // draft and displays a readable error before a normal real-app retry.
+  // One synthetic HTTP rejection verifies that the modal retains the
+  // confirmation and displays a readable error before a normal real-app retry.
   let rejectOnce = true;
   const intercept = (request) => {
     if (rejectOnce && request.method() === 'POST' && request.url() === origin + resumePath) {
@@ -574,14 +565,14 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
     await page.setRequestInterception(false);
     page.off('request', intercept);
   }
-  await mutate(resumePath, review, '確認を記録して再開');
+  await mutate(resumePath, review, '確認して再開');
   await page.waitForSelector(review, { hidden: true });
   const resumed = store.get('workItems', workId);
   assert.equal(resumed.status, 'active');
   assert.deepEqual(resumed.checkpoint.uncertainActions, []);
   assert.deepEqual(resumed.checkpoint.pendingChecks, pendingChecks);
-  assert.ok(resumed.checkpoint.summary.startsWith(originalCheckpoint.summary));
-  assert.ok(resumed.checkpoint.summary.includes('保存済みの下書きを確認しました'));
+  assert.equal(resumed.checkpoint.summary, originalCheckpoint.summary);
+  assert.equal(resumed.checkpoint.nextStep, originalCheckpoint.nextStep);
   assert.equal(resumed.checkpoint.completed, originalCheckpoint.completed);
   assert.deepEqual(resumed.checkpoint.references, originalCheckpoint.references);
   assert.equal(
@@ -684,7 +675,7 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
   assert.equal(await page.$eval(includeTasks, (node) => node.indeterminate), true);
   await page.keyboard.press('Space');
   await capture(review, 'work-resume-review-mobile-390x844', submit);
-  await mutate(resumePath, review, '確認を記録して再開');
+  await mutate(resumePath, review, '確認して再開');
   await page.waitForSelector(review, { hidden: true });
   for (const id of resumeWorks) {
     const item = store.get('workItems', id);
@@ -848,7 +839,7 @@ export async function checkAutonomousWork({ instance, page, origin, artifactDir,
     'ordinary wake-up waits have no attention warning; unresolved outcomes do',
     'pause stops linked queued tasks and holds reservations; work resume does not replay those tasks',
     'individual cancellation affects only its reservation and records owner provenance',
-    'uncertain review requires explicit confirmation, retains optional comments after HTTP failure, and preserves earlier progress',
+    'uncertain review requires explicit confirmation, keeps confirmation after HTTP failure, and preserves earlier progress',
     'collapsed work rows support keyboard selection, quick review, and one comment-free bulk resume with explicit opt-in for failed and interrupted tasks',
     'whole-work cancellation stops linked work and future reservations and retains terminal history',
     'completion review requires explicit decisions and evidence, preserving a required queued peer while saving optional scope without replay',

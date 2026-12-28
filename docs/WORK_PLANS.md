@@ -5,7 +5,7 @@ A team that sends a weekly report may need to keep collecting facts while delive
 ## Review a change
 
 1. Open **Ongoing work**, expand the work item and choose **Change policy**. In a work-linked chat task the same editor is available under **Change standing policy**. Ordinary additional instructions keep their task scope.
-2. Choose reservations and a reason. Review the full target list, the unchanged count and any task branches already admitted. Select the group option only if the decision should also govern future matches.
+2. Choose reservations. Enter a reason for changes other than **Release hold**, which records the action label automatically. Review the full target list, the unchanged count and any task branches already admitted. Select the group option only if the decision should also govern future matches.
 3. Apply the reviewed change. Inspect the resulting chat receipt and the history under **Policy and reservations**. Review actual operation receipts if a task had already started an action.
 
 | Action | Scope and effect |

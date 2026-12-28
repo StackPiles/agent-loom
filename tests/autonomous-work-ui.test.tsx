@@ -586,6 +586,7 @@ test('collapsed work selection scopes a single review and retries only the faile
   assert.equal(mutations.length, 0);
   const form = document.querySelector<HTMLFormElement>('.autonomous-work-review')!;
   assert.match(form.textContent!, /Check draft A/);
+  assert.equal(form.querySelector('textarea, input[type="text"]'), null);
   assert.match(form.textContent!, /Check draft B/);
   assert.equal(form.querySelectorAll('.autonomous-work-review-confirm input').length, 1);
   const tasks = form.querySelectorAll<HTMLInputElement>('.work-resume-tasks input');
@@ -594,7 +595,7 @@ test('collapsed work selection scopes a single review and retries only the faile
   await click(tasks[0]);
   await click(tasks[1]);
   assert.equal(tasks[0].indeterminate, true);
-  assert.equal(button('Save review and resume').disabled, true);
+  assert.equal(button('Confirm and resume').disabled, true);
   await click(form.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
   respond = async () => ({
     results: [
@@ -602,7 +603,7 @@ test('collapsed work selection scopes a single review and retries only the faile
       { workId: second.id, queuedTaskIds: [], error: 'The queue is full.' },
     ],
   });
-  await click(button('Save review and resume'));
+  await click(button('Confirm and resume'));
   const remaining = {
     workId: second.id,
     baseRevision: 1,
@@ -618,7 +619,7 @@ test('collapsed work selection scopes a single review and retries only the faile
   assert.doesNotMatch(form.textContent!, /Check draft A/);
   assert.equal(button('Resume selected (1)').disabled, false);
   respond = undefined;
-  await click(button('Save review and resume'));
+  await click(button('Confirm and resume'));
   assert.deepEqual(mutations[1].body, { items: [remaining] });
   assert.equal(document.querySelector('dialog'), null);
   assert.equal(button('Resume selected (0)').disabled, true);
@@ -660,10 +661,10 @@ test('an unresolved tool receipt prompts for review even without a checkpoint wa
   await click(button('Resume work'));
   const form = document.querySelector<HTMLFormElement>('.autonomous-work-review')!;
   assert.match(form.textContent!, /send_mail.*draft_b.*task_hidden/);
-  assert.equal(button('Save review and resume').disabled, true);
+  assert.equal(button('Confirm and resume').disabled, true);
   assert.equal(mutations.length, 0);
   await click(form.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
-  await click(button('Save review and resume'));
+  await click(button('Confirm and resume'));
   assert.deepEqual(mutations[0].body, {
     items: [{ workId: 'work_research', baseRevision: 1, review: { receiptVersion: 'receipt-a' } }],
   });
@@ -678,11 +679,11 @@ test('a changed work revision cannot use a confirmation from an older review', a
   data.workItems = [{ ...data.workItems![0], revision: 2 }];
   await click(document.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
   assert.match(document.querySelector('[role="alert"]')!.textContent!, /reselect/);
-  assert.equal(button('Save review and resume').disabled, true);
+  assert.equal(button('Confirm and resume').disabled, true);
   assert.equal(mutations.length, 0);
 });
 
-test('uncertain action review preserves pending checks; failed saves keep the review draft', async () => {
+test('uncertain action review requires only confirmation and keeps pending checks on retry', async () => {
   const data = activeFixture();
   data.workItems![0].status = 'blocked';
   data.workItems![0].checkpoint.uncertainActions = ['A draft may already have been saved.'];
@@ -695,20 +696,17 @@ test('uncertain action review preserves pending checks; failed saves keep the re
   assert.match(dialog.textContent || '', /A draft may already have been saved/);
   assert.doesNotMatch(dialog.textContent || '', /Check the later service review decision/);
   assert.match(dialog.textContent || '', /Verify whether the attempted actions took effect/);
-  assert.equal(button('Save review and resume').disabled, true);
-  await input(
-    field<HTMLTextAreaElement>('Reviewed result'),
-    'Verified the saved draft; do not recreate it.',
-  );
-  await input(field<HTMLTextAreaElement>('Next step'), 'Review the saved draft.');
-  assert.equal(button('Save review and resume').disabled, true);
+  assert.equal(button('Confirm and resume').disabled, true);
+  assert.equal(dialog.querySelector('textarea, input[type="text"]'), null);
+  assert.ok(dialog.textContent!.includes(original.nextStep));
+  assert.equal(button('Confirm and resume').disabled, true);
   await click(document.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
   let fail!: (reason: Error) => void;
   respond = () =>
     new Promise<void>((_resolve, reject) => {
       fail = reject;
     });
-  const submit = button('Save review and resume');
+  const submit = button('Confirm and resume');
   await act(async () => {
     submit.click();
     submit.click();
@@ -722,33 +720,33 @@ test('uncertain action review preserves pending checks; failed saves keep the re
         {
           workId: 'work_research',
           baseRevision: 1,
-          review: {
-            summary: `${original.summary}\n\nReviewed result: Verified the saved draft; do not recreate it.`,
-            nextStep: 'Review the saved draft.',
-          },
+          review: {},
         },
       ],
     },
   });
   assert.equal(submit.disabled, true);
-  assert.equal(field<HTMLTextAreaElement>('Reviewed result').disabled, true);
+  assert.equal(
+    dialog.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!.disabled,
+    true,
+  );
   await act(async () => fail(new Error('Review could not be saved.')));
   assert.match(
     dialog.querySelector('[role="alert"]')?.textContent || '',
     /Review could not be saved/,
   );
   assert.equal(
-    field<HTMLTextAreaElement>('Reviewed result').value,
-    'Verified the saved draft; do not recreate it.',
+    dialog.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!.checked,
+    true,
   );
-  assert.equal(button('Save review and resume').disabled, false);
+  assert.equal(button('Confirm and resume').disabled, false);
   assert.deepEqual(
     data.workItems![0].checkpoint,
     original,
     'An unsaved review never changes the snapshot',
   );
   respond = undefined;
-  await click(button('Save review and resume'));
+  await click(button('Confirm and resume'));
   assert.equal(mutations.length, 2);
   assert.equal(document.querySelector('dialog'), null);
 });
@@ -763,22 +761,12 @@ test('long review history is not silently truncated and nested review dismissal 
   const reviewButton = button('Review and resume');
   reviewButton.focus();
   await click(reviewButton);
-  await input(
-    field<HTMLTextAreaElement>('Reviewed result'),
-    'Verified the draft; continue from the saved version.',
-  );
-  await click(document.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
-  assert.equal(button('Save review and resume').disabled, true);
-  assert.match(document.querySelector('dialog dialog [role="alert"]')?.textContent || '', /4,000/);
-  assert.equal(
-    field<HTMLTextAreaElement>('Previous state').value,
-    data.workItems![0].checkpoint.summary,
-  );
-  await input(
-    field<HTMLTextAreaElement>('Previous state'),
-    'The earlier notes confirm the current release.',
-  );
-  assert.equal(button('Save review and resume').disabled, false);
+  const form = document.querySelector<HTMLFormElement>('dialog dialog .autonomous-work-review')!;
+  assert.equal(form.querySelector('textarea, input[type="text"]'), null);
+  assert.ok(form.textContent!.includes(data.workItems![0].checkpoint.summary));
+  await click(form.querySelector<HTMLInputElement>('.autonomous-work-review-confirm input')!);
+  assert.equal(button('Confirm and resume').disabled, false);
+  assert.equal(form.querySelector('[role="alert"]'), null);
   await act(async () =>
     document
       .querySelector('dialog dialog')!
@@ -964,4 +952,40 @@ test('live revisions cannot silently retarget an open policy draft', async () =>
   assert.equal(button('Review impact').disabled, true);
   assert.equal(document.querySelector<HTMLInputElement>('.plan-pick input')!.checked, false);
   assert.deepEqual(mutations, []);
+});
+
+test('releasing a reservation needs no comment and records only the localized action', async () => {
+  const { WorkDecisionForm } = await import('../src/client/WorkDecisionForm');
+  for (const locale of ['ja', 'en'] as const) {
+    const data = activeFixture();
+    const held = { ...wakeup('held'), status: 'held' as const, nextRunAt: undefined, revision: 4 };
+    data.wakeups = locale === 'ja' ? [held] : [wakeup(), held];
+    await mount(
+      (d) => <WorkDecisionForm work={d.workItems![0]} onSaved={() => {}} />,
+      data,
+      locale,
+    );
+    if (locale === 'en') {
+      await click(document.querySelector<HTMLInputElement>('.plan-pick input')!);
+      assert.equal(button('Review impact').disabled, true);
+      await input(field<HTMLTextAreaElement>('Reason for the change'), 'Earlier hold reason');
+      await input(field<HTMLSelectElement>('Change'), 'release');
+    }
+    const review = button(locale === 'ja' ? '影響を確認' : 'Review impact');
+    assert.equal(document.querySelector('textarea'), null);
+    assert.equal(review.disabled, true);
+    await click(document.querySelector<HTMLInputElement>('.plan-pick input')!);
+    assert.equal(review.disabled, false);
+    await click(review);
+    assert.doesNotMatch(document.body.textContent!, /Earlier hold reason/);
+    assert.equal(mutations.length, 0);
+    await click(button(locale === 'ja' ? 'この内容で反映' : 'Apply change'));
+    assert.equal(mutations.length, 1);
+    assert.deepEqual(mutations[0].body.change, {
+      baseVersion: 0,
+      action: 'release',
+      reason: locale === 'ja' ? '保留を解除' : 'Release hold',
+      targets: [{ id: held.id, revision: held.revision }],
+    });
+  }
 });
