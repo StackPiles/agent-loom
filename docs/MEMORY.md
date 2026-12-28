@@ -2,6 +2,25 @@
 
 Version 0.23.0 keeps the active conversation separate from already summarized history and resumes tasks after shared memory pressure at a saved tool-batch boundary. Earlier controls store image pixels separately, admit conversations before loading their history, and send record changes to the browser. These controls are separate from **Settings → Concurrent generation → Maximum concurrent generations**, which controls requests to the model server.
 
+## Shell command memory on Linux
+
+With a systemd user session and unified cgroup v2, set `LOOM_COMMAND_MEMORY_MB=4096` in `.env` to limit each `run_command` process tree to 4 GiB. The optional limit accepts 32–65,536 MiB. Unset it to use the original native shell. With it set, the command is refused if the scope cannot be established or verified. Automatic built-in inspections do not start a shell.
+
+Each command runs in its own scope under `loomcommands.slice`, separate from the application. The scope has no swap allowance. If Linux runs out of memory in that scope, it kills the command group. A SIGKILL or exit 137 is reported as a failed operation with a possible memory limit warning. Check for partial changes before continuing. Timeout and cancellation stop the group. The scope also expires two seconds after the requested timeout to bound detached descendants if Loom exits. These controls limit resources and do not sandbox privileged shell access.
+
+For an **aggregate** ceiling across parallel commands, create `~/.config/systemd/user/loomcommands.slice` with the following contents and run `systemctl --user daemon-reload` before starting Loom. Choose values that leave room for Chrome, the model server and the desktop. If this shared ceiling is exhausted, Linux can select a different command in the slice as its victim.
+
+```ini
+[Slice]
+MemoryAccounting=yes
+MemoryMax=8G
+MemorySwapMax=0
+```
+
+For large temporary files, create a private directory on disk and set `LOOM_COMMAND_TMPDIR` to its absolute path. This sets `TMPDIR`, `TMP` and `TEMP` for shell commands. Explicit paths such as `/tmp/file` still use their original filesystem. Stream large files in bounded chunks and keep durable backups outside temporary storage.
+
+Check the slice with `systemctl --user show loomcommands.slice -p MemoryCurrent -p MemoryMax -p MemorySwapMax`. To exercise the isolation tests on a compatible host, run `LOOM_TEST_SYSTEMD=1 node --import tsx --test tests/command-memory.test.ts`. The test intentionally exceeds a 64 MiB scope using Python and checks that a sibling command survives.
+
 ## Active history and exact originals
 
 A context summary changes the messages sent to the model, but Pi also retains older transcript entries in memory. Repeated summaries and large tool listings can therefore grow the resident history even when the model's next request stays short.

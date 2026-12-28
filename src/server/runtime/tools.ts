@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { runCommand } from './run-command.js';
 import path from 'node:path';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -1593,7 +1593,10 @@ export function createTools(context: ToolContext): ToolRegistry {
       let binding = host.getOperation(bindingKey);
       let receipts: ImageInputReceipt[];
       const assertCanPrepare = () => {
-        if (imageGenerationPermission(host.getSettings?.() ?? host.getSnapshot(true).settings) === 'deny')
+        if (
+          imageGenerationPermission(host.getSettings?.() ?? host.getSnapshot(true).settings) ===
+          'deny'
+        )
           throw new Error(
             `${toolName} is disabled in workspace permissions. Do not retry or use a different tool to bypass this decision.`,
           );
@@ -1635,7 +1638,9 @@ export function createTools(context: ToolContext): ToolRegistry {
         assertBoundImageInputs(inputs, receipts);
       }
     }
-    const permission = imageGenerationPermission(host.getSettings?.() ?? host.getSnapshot(true).settings);
+    const permission = imageGenerationPermission(
+      host.getSettings?.() ?? host.getSnapshot(true).settings,
+    );
     const action = operation === 'edit' ? 'Edit' : 'Generate';
     await permit(
       context,
@@ -1710,7 +1715,8 @@ export function createTools(context: ToolContext): ToolRegistry {
     if (unavailable)
       return `The image original was removed by image storage cleanup. Its generation history and attachment metadata are preserved.${generated ? '' : ' No new image request was sent, and the image was not regenerated.'}\n${metadata}\nOriginal available: false${image.storage?.deletedAt ? `\nDeleted at: ${image.storage.deletedAt}` : ''}\nThe original must be attached again, or a new generation explicitly requested, before these pixels can be used.`;
     const viewing =
-      modelImageInputEnabled(settings) && modelImageInputEnabled(host.getSettings?.() ?? host.getSnapshot(true).settings)
+      modelImageInputEnabled(settings) &&
+      modelImageInputEnabled(host.getSettings?.() ?? host.getSnapshot(true).settings)
         ? `Use view_image with imageId=${image.id} to inspect the result before judging visual quality or text.`
         : 'Image input is disabled; these metadata do not establish visual quality.';
     return `${generated ? `${operation === 'edit' ? 'Edited' : 'Generated'} image saved and attached to this chat.` : 'Restored the previously generated image without another request.'}\n${metadata}\nThe user can view and download the image from its attachment. ${viewing}`;
@@ -1741,7 +1747,10 @@ export function createTools(context: ToolContext): ToolRegistry {
   add(
     'run_command',
     'Run a shell command',
-    'Run a shell command in the workspace with the OS user’s privileges. This is not an OS sandbox: an approved command can access files and network beyond the workspace. Permission is explicit, execution is abortable, output and duration are bounded. Use file tools for routine reading/writing. In Auto mode, exact pwd/ls/dir/Get-Location/Get-ChildItem/node --version inspections use bounded built-in equivalents; all other commands require approval.',
+    'Run a shell command in the workspace with the OS user’s privileges. There is no OS sandbox. An approved command can access files and network beyond the workspace. Permission is explicit, execution is abortable, output and duration are bounded. Use file tools for routine reading/writing. ' +
+      'For recursive scans, large files or files of unknown size, stream one file at a time by line or in fixed-size chunks for long records. Avoid whole-file reads and splitlines(). Keep combined stdout and stderr under 64,000 bytes by reporting counts and short samples. ' +
+      'Store large backups on disk. For temporary copies, use TMPDIR if disk-backed and avoid RAM-backed /tmp. ' +
+      'In Auto mode, exact pwd/ls/dir/Get-Location/Get-ChildItem/node --version inspections use bounded built-in equivalents. All other commands require approval.',
     Type.Object({
       command: text(8_000),
       timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })),
@@ -2087,92 +2096,4 @@ async function invoke(
   const run = runners.get(name);
   if (!run) throw new Error(`Tool ${name} is not available in this task.`);
   return (await run(args)).text;
-}
-
-/** Shell is explicitly privileged, but never inherits the app's API keys. */
-async function runCommand(
-  command: string,
-  cwd: string,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<string> {
-  throwIfAborted(signal);
-  const env: NodeJS.ProcessEnv = {};
-  const allowed =
-    /^(?:PATH|PATHEXT|SystemRoot|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|LANG|LC_.*|TERM)$/i;
-  for (const [key, value] of Object.entries(process.env)) if (allowed.test(key)) env[key] = value;
-  return new Promise<string>((resolve, reject) => {
-    const child = spawn(command, {
-      cwd,
-      shell: true,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    let bytes = 0;
-    let failure: Error | undefined;
-    let forceKill: NodeJS.Timeout | undefined;
-    const kill = () => {
-      if (!child.pid) return;
-      if (process.platform === 'win32') {
-        const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore',
-        });
-        taskkill.on('error', () => child.kill('SIGKILL'));
-      } else {
-        try {
-          process.kill(-child.pid, 'SIGTERM');
-        } catch {
-          child.kill('SIGTERM');
-        }
-        forceKill = setTimeout(() => {
-          try {
-            if (child.pid) process.kill(-child.pid, 'SIGKILL');
-          } catch {}
-        }, 500);
-        forceKill.unref();
-      }
-    };
-    const abort = () => {
-      failure ??= new Error('Command stopped by the user. Partial side effects may have occurred.');
-      kill();
-    };
-    const timeout = setTimeout(() => {
-      failure ??= new Error(
-        `Command exceeded ${timeoutMs / 1000} seconds. Partial side effects may have occurred.`,
-      );
-      kill();
-    }, timeoutMs);
-    const collect = (data: Buffer) => {
-      bytes += data.length;
-      if (bytes > 64_000) {
-        failure ??= new Error('Command output exceeded 64 KB and execution was stopped.');
-        kill();
-      } else output += data.toString('utf8');
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    const cleanup = () => {
-      clearTimeout(timeout);
-      if (forceKill) clearTimeout(forceKill);
-      signal.removeEventListener('abort', abort);
-    };
-    child.on('error', (error) => {
-      cleanup();
-      reject(error);
-    });
-    child.on('close', (code, terminationSignal) => {
-      cleanup();
-      if (failure) reject(new Error(`${failure.message}\n${output}`));
-      else
-        resolve(
-          `Exit code: ${code ?? 'none'}${terminationSignal ? ` (${terminationSignal})` : ''}\n${output || '(no output)'}`,
-        );
-    });
-  });
 }
